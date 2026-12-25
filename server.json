@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.Metachase/aigamestation-mcp",
+  "description": "Publish, review and track AI-made browser games on AI Game Station.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/Metachase/aigamestation-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@aigamestation/mcp",
+      "version": "0.1.0",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "AIGAMESTATION_TOKEN",
+          "description": "Creator API token from https://aigamestation.com/developers/tokens",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

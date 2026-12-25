@@ -1,0 +1,287 @@
+import { createServer, type Server } from 'node:http';
+import { AddressInfo } from 'node:net';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ApiClient } from '../src/client.js';
+import { createServer as createMcpServer } from '../src/server.js';
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}
+
+const TOKEN = 'test_token';
+
+function startMockApi() {
+  const requests: RecordedRequest[] = [];
+  const games: Record<string, Record<string, unknown>> = {};
+
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const method = req.method ?? 'GET';
+      requests.push({ method, url: url.pathname + url.search, headers: req.headers, body });
+
+      const send = (status: number, data: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(data));
+      };
+
+      if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+        return send(401, { error: { code: 'unauthorized', message: 'Invalid token' } });
+      }
+
+      if (method === 'GET' && url.pathname === '/v1/me') {
+        return send(200, { id: 'u_1', handle: 'ada', displayName: 'Ada', email: 'ada@example.com' });
+      }
+
+      if (method === 'GET' && url.pathname === '/v1/games') {
+        return send(200, { games: Object.values(games) });
+      }
+
+      if (method === 'POST' && url.pathname === '/v1/games') {
+        const payload = JSON.parse(body.toString('utf8'));
+        const game = {
+          id: 'g_1',
+          slug: 'my-game',
+          name: payload.name,
+          description: payload.description,
+          status: 'draft',
+        };
+        games.g_1 = game;
+        return send(201, game);
+      }
+
+      const gameMatch = url.pathname.match(/^\/v1\/games\/([^/]+)$/);
+      if (gameMatch) {
+        const id = gameMatch[1];
+        const game = games[id];
+        if (!game) return send(404, { error: { code: 'not_found', message: 'Game not found' } });
+        if (method === 'PATCH') {
+          const payload = JSON.parse(body.toString('utf8'));
+          Object.assign(game, payload);
+          return send(200, game);
+        }
+        if (method === 'GET') {
+          return send(200, {
+            ...game,
+            ...(game.status === 'in_review'
+              ? { review: { status: 'queued', summary: 'Waiting for review' } }
+              : {}),
+          });
+        }
+      }
+
+      const buildMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/builds$/);
+      if (method === 'POST' && buildMatch) {
+        const contentType = String(req.headers['content-type'] ?? '');
+        if (!contentType.includes('multipart/form-data')) {
+          return send(400, { error: { code: 'bad_request', message: 'multipart required' } });
+        }
+        if (!body.includes('build.zip') || !body.includes('PK')) {
+          return send(400, { error: { code: 'bad_request', message: 'zip attachment missing' } });
+        }
+        return send(200, { version: '0.1.0', status: 'uploaded', bytes: body.length });
+      }
+
+      const submitMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/submit-review$/);
+      if (method === 'POST' && submitMatch) {
+        const id = submitMatch[1];
+        if (games[id]) games[id].status = 'in_review';
+        return send(202, { status: 'queued', summary: 'Review queued' });
+      }
+
+      const analyticsMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/analytics$/);
+      if (method === 'GET' && analyticsMatch) {
+        return send(200, { plays: 12, uniquePlayers: 9, avgRating: 4.5, ratingCount: 2 });
+      }
+
+      return send(404, { error: { code: 'not_found', message: `No route ${method} ${url.pathname}` } });
+    });
+  });
+
+  return {
+    server,
+    requests,
+    games,
+    async start(): Promise<string> {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      return `http://127.0.0.1:${port}`;
+    },
+    stop(): Promise<void> {
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function makeClient(apiUrl: string, token = TOKEN) {
+  const apiClient = new ApiClient({ baseUrl: apiUrl, token });
+  const mcpServer = createMcpServer({ client: apiClient });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcpServer.connect(serverTransport);
+  const mcpClient = new Client({ name: 'test-client', version: '0.0.0' });
+  await mcpClient.connect(clientTransport);
+  return { mcpClient, mcpServer };
+}
+
+function textOf(result: Awaited<ReturnType<Client['callTool']>>): string {
+  const content = result.content as Array<{ type: string; text?: string }>;
+  return content.map((c) => c.text ?? '').join('\n');
+}
+
+describe('aigamestation MCP server', () => {
+  const api = startMockApi();
+  let apiUrl: string;
+  let projectDir: string;
+
+  beforeAll(async () => {
+    apiUrl = await api.start();
+    projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-project-'));
+    await fs.writeFile(
+      path.join(projectDir, 'aigame.json'),
+      JSON.stringify({
+        name: 'Lantern Bearer',
+        description: 'A tiny AI dungeon where a lantern writes the story.',
+        entry: 'index.html',
+        tags: ['adventure', 'roguelike'],
+        ageRating: '13+',
+        aiDisclosure: 'Uses an LLM to narrate rooms and NPC dialogue.',
+      }),
+    );
+    await fs.writeFile(path.join(projectDir, 'index.html'), '<!doctype html><title>Lantern</title>');
+    await fs.mkdir(path.join(projectDir, 'node_modules', 'junk'), { recursive: true });
+    await fs.writeFile(path.join(projectDir, 'node_modules', 'junk', 'big.js'), 'ignored');
+    await fs.writeFile(path.join(projectDir, '.env'), 'SECRET=1');
+  });
+
+  afterAll(async () => {
+    await api.stop();
+    await fs.rm(projectDir, { recursive: true, force: true });
+  });
+
+  it('lists the publishing tools', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const { tools } = await mcpClient.listTools();
+    const names = tools.map((t) => t.name).sort();
+    expect(names).toEqual(
+      [
+        'game_create',
+        'game_get_analytics',
+        'game_get_status',
+        'game_list',
+        'game_set_metadata',
+        'game_submit_review',
+        'game_upload_build',
+        'whoami',
+      ].sort(),
+    );
+  });
+
+  it('whoami returns the creator account', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const result = await mcpClient.callTool({ name: 'whoami', arguments: {} });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(textOf(result))).toMatchObject({ handle: 'ada', displayName: 'Ada' });
+  });
+
+  it('reports a clear error for an invalid token', async () => {
+    const { mcpClient } = await makeClient(apiUrl, 'wrong_token');
+    const result = await mcpClient.callTool({ name: 'whoami', arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/Unauthorized/i);
+    expect(textOf(result)).toMatch(/AIGAMESTATION_TOKEN/);
+  });
+
+  it('runs the full publish flow: create -> metadata -> upload -> submit -> status -> analytics', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+
+    const created = await mcpClient.callTool({
+      name: 'game_create',
+      arguments: { name: 'Lantern Bearer', description: 'A tiny AI dungeon with a storytelling lantern.' },
+    });
+    expect(created.isError).toBeFalsy();
+    const game = JSON.parse(textOf(created));
+    expect(game).toMatchObject({ id: 'g_1', slug: 'my-game', status: 'draft' });
+
+    const updated = await mcpClient.callTool({
+      name: 'game_set_metadata',
+      arguments: {
+        gameId: game.id,
+        tags: ['adventure', 'roguelike'],
+        aiDisclosure: 'Uses an LLM to narrate rooms and NPC dialogue.',
+      },
+    });
+    expect(updated.isError).toBeFalsy();
+    expect(JSON.parse(textOf(updated))).toMatchObject({ tags: ['adventure', 'roguelike'] });
+
+    const uploaded = await mcpClient.callTool({
+      name: 'game_upload_build',
+      arguments: { gameId: game.id, projectDir },
+    });
+    expect(uploaded.isError).toBeFalsy();
+    const upload = JSON.parse(textOf(uploaded));
+    expect(upload.upload).toMatchObject({ version: '0.1.0', status: 'uploaded' });
+    expect(upload.manifest.name).toBe('Lantern Bearer');
+    expect(upload.files).toBe(2); // aigame.json + index.html; node_modules and .env skipped
+
+    const submitted = await mcpClient.callTool({
+      name: 'game_submit_review',
+      arguments: { gameId: game.id },
+    });
+    expect(submitted.isError).toBeFalsy();
+    expect(JSON.parse(textOf(submitted))).toMatchObject({ status: 'queued' });
+
+    const status = await mcpClient.callTool({ name: 'game_get_status', arguments: { gameId: game.id } });
+    expect(status.isError).toBeFalsy();
+    expect(JSON.parse(textOf(status))).toMatchObject({ status: 'in_review' });
+
+    const analytics = await mcpClient.callTool({
+      name: 'game_get_analytics',
+      arguments: { gameId: game.id },
+    });
+    expect(JSON.parse(textOf(analytics))).toMatchObject({ plays: 12, uniquePlayers: 9 });
+
+    const listed = await mcpClient.callTool({ name: 'game_list', arguments: {} });
+    expect(JSON.parse(textOf(listed)).games).toHaveLength(1);
+  });
+
+  it('returns a helpful error when the project folder has no manifest', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-empty-'));
+    try {
+      const result = await mcpClient.callTool({
+        name: 'game_upload_build',
+        arguments: { gameId: 'g_1', projectDir: empty },
+      });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/aigame\.json/);
+    } finally {
+      await fs.rm(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses non-HTTPS API URLs', () => {
+    expect(() => new ApiClient({ baseUrl: 'http://api.example.com', token: TOKEN })).toThrow(/https/);
+    expect(() => new ApiClient({ baseUrl: 'http://127.0.0.1:9999', token: TOKEN })).not.toThrow();
+  });
+
+  it('rejects metadata updates with no fields', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const result = await mcpClient.callTool({
+      name: 'game_set_metadata',
+      arguments: { gameId: 'g_1' },
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/at least one metadata field/i);
+  });
+});
