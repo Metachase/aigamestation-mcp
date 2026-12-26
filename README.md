@@ -8,10 +8,12 @@ Let any MCP-compatible AI agent (Claude Code, Cursor, Claude Desktop, Codex, Win
 
 | Tool | What it does |
 |---|---|
+| `creator_register` | Create a creator account with just a display name and save the token locally (no email or code) |
+| `creator_link` | Verify an existing `ags_…` token and save it locally |
 | `whoami` | Show the creator account behind the token |
 | `game_list` | List your games and their status |
 | `game_create` | Create a new game draft |
-| `game_set_metadata` | Set name, description, tags, age rating, AI disclosure, links |
+| `game_set_metadata` | Set name, description, tags, age rating, AI disclosure, links, AGS Points unlock price and free trial length |
 | `game_upload_build` | Validate `aigame.json`, zip the folder and upload the build |
 | `game_submit_review` | Queue the game for automated + human review |
 | `game_get_status` | Poll review state, scores and issues to fix |
@@ -53,8 +55,13 @@ Full endpoint reference: `GET` / `POST https://api.aigamestation.com/v1/games/{i
 
 ## Quick start
 
-1. Create a creator API token at <https://aigamestation.com/developers/tokens>.
-2. Add the server to your MCP client.
+**No account yet?** Add the server without a token and ask your agent to publish — it calls `creator_register` with a display name (the project name works), which creates the account and saves the token to `~/.config/aigamestation/credentials.json` (mode 0600). No email or verification code is needed.
+
+```bash
+claude mcp add aigamestation -- npx -y @aigamestation/mcp
+```
+
+**Already have a token?** Create one at <https://aigamestation.com/developers/tokens>, then either pass it in the environment or ask the agent to call `creator_link`.
 
 **Claude Code**
 
@@ -63,6 +70,8 @@ claude mcp add aigamestation \
   --env AIGAMESTATION_TOKEN=ags_xxx \
   -- npx -y @aigamestation/mcp
 ```
+
+Token lookup order: `AIGAMESTATION_TOKEN`, then the token saved by `creator_register` / `creator_link`.
 
 **Cursor** (`.cursor/mcp.json`)
 
@@ -96,13 +105,27 @@ claude mcp add aigamestation \
 
 | Variable | Required | Default | Notes |
 |---|---|---|---|
-| `AIGAMESTATION_TOKEN` | yes | — | Creator API token (`ags_…`). Never commit it. |
+| `AIGAMESTATION_TOKEN` | no | — | Creator API token (`ags_…`). Without it, use `creator_register` or `creator_link`. Never commit it. |
 | `AIGAMESTATION_API_URL` | no | `https://api.aigamestation.com` | Override for staging/local development |
+| `AIGAMESTATION_CONFIG_DIR` | no | `~/.config/aigamestation` | Where `credentials.json` (the saved token) lives |
+
+## AGS Points unlock (optional)
+
+Creators can price a game in AGS Points (0–500 P, 0 = free) and give players a free trial (30, 60 or 120 seconds, default 60). Players earn points by playing, rating, reviewing and inviting friends; the unlock dialog appears when the trial ends. Unlocks are permanent and the creator receives 80%.
+
+Set it with `game_set_metadata { unlockPrice: 120, freeSeconds: 30 }` or in `aigame.json`:
+
+```json
+{ "unlock": { "price": 120, "freeSeconds": 30 } }
+```
+
+The `unlock` block is applied automatically by `game_upload_build`. Rules: <https://aigamestation.com/points/>.
 
 ## Publishing workflow
 
 The server instructions ask the agent to follow this order:
 
+0. `creator_register` (display name only) or `creator_link` — only when no token is configured yet.
 1. `whoami` — confirm the connection.
 2. `game_create` — get a `gameId`.
 3. `game_set_metadata` — fill in storefront details.

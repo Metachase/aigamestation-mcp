@@ -1,9 +1,35 @@
 #!/usr/bin/env node
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ApiClient } from './client.js';
 import { createServer, SERVER_VERSION } from './server.js';
 
 const DEFAULT_API_URL = 'https://api.aigamestation.com';
+
+/** Where creator_register / creator_link save the token (0600, outside any repo). */
+function credentialsPath(): string {
+  const dir = process.env.AIGAMESTATION_CONFIG_DIR?.trim() || path.join(os.homedir(), '.config', 'aigamestation');
+  return path.join(dir, 'credentials.json');
+}
+
+async function readSavedToken(): Promise<string | undefined> {
+  try {
+    const raw = await fs.readFile(credentialsPath(), 'utf8');
+    const data = JSON.parse(raw) as { token?: unknown };
+    return typeof data.token === 'string' && data.token.trim() ? data.token.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeSavedToken(token: string): Promise<void> {
+  const file = credentialsPath();
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await fs.writeFile(file, JSON.stringify({ token }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  await fs.chmod(file, 0o600).catch(() => undefined);
+}
 
 function printHelp(): void {
   process.stdout.write(`aigamestation-mcp ${SERVER_VERSION}
@@ -15,8 +41,9 @@ Usage:
   AIGAMESTATION_TOKEN=ags_xxx aigamestation-mcp
 
 Environment:
-  AIGAMESTATION_TOKEN     Creator API token (required). Create one at
-                          https://aigamestation.com/developers/tokens
+  AIGAMESTATION_TOKEN     Creator API token (optional). Without it, the agent can
+                          call creator_register (display name only) or creator_link;
+                          the token is saved to ~/.config/aigamestation/credentials.json
   AIGAMESTATION_API_URL   API base URL (default: ${DEFAULT_API_URL})
 
 Options:
@@ -36,17 +63,18 @@ async function main(): Promise<void> {
     return;
   }
 
-  const token = process.env.AIGAMESTATION_TOKEN?.trim();
+  // Token order: environment variable, then the token saved by creator_register / creator_link.
+  // Without either, the server still starts so the agent can call creator_register.
+  const token = process.env.AIGAMESTATION_TOKEN?.trim() || (await readSavedToken()) || '';
   if (!token) {
     process.stderr.write(
-      'AIGAMESTATION_TOKEN is not set. Create a creator API token at https://aigamestation.com/developers/tokens and pass it in the environment.\n',
+      '[aigamestation-mcp] No creator token yet. Call creator_register (needs only a display name) or creator_link, or set AIGAMESTATION_TOKEN.\n',
     );
-    process.exit(1);
   }
 
   const baseUrl = process.env.AIGAMESTATION_API_URL?.trim() || DEFAULT_API_URL;
   const client = new ApiClient({ baseUrl, token });
-  const server = createServer({ client });
+  const server = createServer({ client, saveToken: writeSavedToken });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   process.stderr.write(`[aigamestation-mcp] v${SERVER_VERSION} connected (${baseUrl})\n`);

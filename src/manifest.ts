@@ -32,6 +32,16 @@ export const manifestSchema = z.object({
   /** Origins the game may call at runtime (e.g. its own API). */
   externalDomains: z.array(z.string().min(1)).max(10).default([]),
   repositoryUrl: z.string().url().optional(),
+  /**
+   * AGS Points unlock: price (0-500 P, 0 = free) and free trial length in
+   * seconds (30, 60 or 120). Players get the trial before the unlock dialog.
+   */
+  unlock: z
+    .object({
+      price: z.number().int().min(0).max(500).default(0),
+      freeSeconds: z.union([z.literal(30), z.literal(60), z.literal(120)]).default(60),
+    })
+    .optional(),
 });
 
 export type Manifest = z.infer<typeof manifestSchema>;

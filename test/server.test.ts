@@ -36,6 +36,12 @@ function startMockApi() {
         res.end(JSON.stringify(data));
       };
 
+      // Self-serve registration is the one route that needs no token.
+      if (method === 'POST' && url.pathname === '/v1/creators') {
+        const payload = JSON.parse(body.toString('utf8'));
+        return send(201, { creator: { id: 'u_new', handle: 'new', displayName: payload.displayName, ...(payload.email ? { email: payload.email } : {}) }, token: 'ags_registered_token' });
+      }
+
       if (req.headers.authorization !== `Bearer ${TOKEN}`) {
         return send(401, { error: { code: 'unauthorized', message: 'Invalid token' } });
       }
@@ -187,6 +193,8 @@ describe('aigamestation MCP server', () => {
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
       [
+        'creator_link',
+        'creator_register',
         'game_create',
         'game_get_analytics',
         'game_get_leaderboard',
@@ -306,5 +314,73 @@ describe('aigamestation MCP server', () => {
     });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/at least one metadata field/i);
+  });
+
+  it('registers a creator without a token and saves the returned token', async () => {
+    const saved: string[] = [];
+    const apiClient = new ApiClient({ baseUrl: apiUrl, token: '' });
+    const mcpServer = createMcpServer({ client: apiClient, saveToken: (t) => { saved.push(t); } });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcpServer.connect(serverTransport);
+    const mcpClient = new Client({ name: 'test-client', version: '0.0.0' });
+    await mcpClient.connect(clientTransport);
+
+    const res = await mcpClient.callTool({ name: 'creator_register', arguments: { displayName: 'My Game Studio' } });
+    const body = JSON.parse(textOf(res));
+    expect(body.creator).toMatchObject({ id: 'u_new', displayName: 'My Game Studio' });
+    expect(body.tokenSaved).toBe(true);
+    expect(body.token).toBeUndefined();
+    expect(saved).toEqual(['ags_registered_token']);
+    // The token is never echoed back when it was saved locally.
+    expect(textOf(res)).not.toContain('ags_registered_token');
+  });
+
+  it('links an existing token after verifying it, and rejects a bad one', async () => {
+    const saved: string[] = [];
+    const apiClient = new ApiClient({ baseUrl: apiUrl, token: '' });
+    const mcpServer = createMcpServer({ client: apiClient, saveToken: (t) => { saved.push(t); } });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcpServer.connect(serverTransport);
+    const mcpClient = new Client({ name: 'test-client', version: '0.0.0' });
+    await mcpClient.connect(clientTransport);
+
+    const bad = await mcpClient.callTool({ name: 'creator_link', arguments: { token: 'ags_not_a_real_token' } });
+    expect(bad.isError).toBe(true);
+    expect(saved).toEqual([]);
+
+    const good = await mcpClient.callTool({ name: 'creator_link', arguments: { token: TOKEN } });
+    const body = JSON.parse(textOf(good));
+    expect(body).toMatchObject({ linked: true, tokenSaved: true, creator: { id: 'u_1', displayName: 'Ada' } });
+    expect(saved).toEqual([TOKEN]);
+  });
+
+  it('sets unlock price and trial length through game_set_metadata', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    await mcpClient.callTool({ name: 'game_create', arguments: { name: 'Priced Game', description: 'A game with a points unlock price and a free trial.' } });
+    const res = await mcpClient.callTool({ name: 'game_set_metadata', arguments: { gameId: 'g_1', unlockPrice: 120, freeSeconds: 30 } });
+    const game = JSON.parse(textOf(res));
+    expect(game).toMatchObject({ unlockPrice: 120, freeSeconds: 30 });
+    const bad = await mcpClient.callTool({ name: 'game_set_metadata', arguments: { gameId: 'g_1', unlockPrice: 900 } });
+    expect(bad.isError).toBe(true);
+  });
+
+  it('applies the unlock block from aigame.json when uploading a build', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-unlock-'));
+    await fs.writeFile(
+      path.join(dir, 'aigame.json'),
+      JSON.stringify({
+        name: 'Locked Game',
+        description: 'A game that costs points to unlock after a short trial.',
+        aiDisclosure: 'No runtime AI.',
+        unlock: { price: 80, freeSeconds: 30 },
+      }),
+    );
+    await fs.writeFile(path.join(dir, 'index.html'), '<!doctype html><title>Locked</title>');
+    await mcpClient.callTool({ name: 'game_create', arguments: { name: 'Locked Game', description: 'A game that costs points to unlock after a short trial.' } });
+    const res = await mcpClient.callTool({ name: 'game_upload_build', arguments: { gameId: 'g_1', projectDir: dir } });
+    const body = JSON.parse(textOf(res));
+    expect(body.unlock).toEqual({ unlockPrice: 80, freeSeconds: 30 });
+    await fs.rm(dir, { recursive: true, force: true });
   });
 });

@@ -35,6 +35,10 @@ export interface Game {
   tags?: string[];
   ageRating?: string;
   aiDisclosure?: string;
+  /** AGS Points needed to unlock the full game after the free trial; 0 = free. */
+  unlockPrice?: number;
+  /** Free trial length in seconds for a locked game (30, 60 or 120). */
+  freeSeconds?: number;
   version?: string;
   review?: ReviewReport;
   createdAt?: string;
@@ -86,6 +90,19 @@ export interface UpdateGameInput {
   aiDisclosure?: string;
   previewVideo?: string;
   repositoryUrl?: string;
+  unlockPrice?: number;
+  freeSeconds?: 30 | 60 | 120;
+}
+
+export interface RegisterCreatorInput {
+  displayName: string;
+  email?: string;
+  agent?: string;
+}
+
+export interface RegisterCreatorResult {
+  creator: Me;
+  token: string;
 }
 
 export interface UploadBuildResult {
@@ -95,8 +112,8 @@ export interface UploadBuildResult {
 }
 
 export class ApiClient {
-  private readonly baseUrl: string;
-  private readonly token: string;
+  readonly baseUrl: string;
+  readonly token: string;
   private readonly fetchImpl: FetchLike;
 
   constructor(options: ApiClientOptions) {
@@ -181,6 +198,39 @@ export class ApiClient {
     }
 
     return data as T;
+  }
+
+  /** Self-serve creator registration (no token needed): returns a token shown once. */
+  async register(input: RegisterCreatorInput): Promise<RegisterCreatorResult> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/v1/creators`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(input),
+      });
+    } catch (error) {
+      throw new ApiError(
+        `Could not reach AI Game Station API at ${this.baseUrl}: ${(error as Error).message}`,
+        0,
+        'network_error',
+      );
+    }
+    const text = await response.text();
+    let data: unknown = undefined;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = undefined;
+      }
+    }
+    if (!response.ok) {
+      const err = data as { error?: { code?: string; message?: string } } | undefined;
+      throw new ApiError(`API error ${response.status}: ${err?.error?.message ?? response.statusText}`, response.status, err?.error?.code);
+    }
+    const result = data as RegisterCreatorResult;
+    return { creator: result.creator, token: result.token };
   }
 
   whoami(): Promise<Me> {

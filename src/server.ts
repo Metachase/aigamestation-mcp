@@ -4,13 +4,14 @@ import { ApiClient, ApiError } from './client.js';
 import { ManifestError, packProject } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.2.0';
+export const SERVER_VERSION = '0.3.0';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games.',
   '',
   'Publishing workflow (use these tools in order):',
-  '1. whoami — confirm the creator account behind AIGAMESTATION_TOKEN.',
+  '0. No token yet? Ask the user only for a creator display name (or use the project name) and call creator_register — it registers a creator account and saves the token locally. If the user already has a token, use creator_link.',
+  '1. whoami — confirm the creator account behind the token.',
   '2. game_create — create a draft and get its gameId.',
   '3. game_set_metadata — fill in name, description, tags, age rating and AI disclosure.',
   '4. game_upload_build — point at the local game folder; it must contain aigame.json and the entry HTML file. The tool validates, zips and uploads the build.',
@@ -25,12 +26,15 @@ const INSTRUCTIONS = [
   '- The platform adds the player identity, anonymous players work, and signing in moves their scores to the account. Never invent a player id or token in the game.',
   '- After publishing, read the board with game_get_leaderboard.',
   '',
-  'Rules: never ask the user for their password; the token is provided via AIGAMESTATION_TOKEN.',
+  'AGS Points unlock (optional): price a game in points with game_set_metadata { unlockPrice: 0-500, freeSeconds: 30|60|120 } (or the "unlock" block in aigame.json). Players get the free trial, then an unlock dialog; unlocks are permanent and you receive 80%.',
+  'Rules: never ask the user for their password or email verification code; the creator token is provided via AIGAMESTATION_TOKEN or saved locally by creator_register / creator_link.',
   'Every game is reviewed before it goes live. Review scores (originality, fun, AI use, polish, performance, compliance) drive discovery — they cannot be bought.',
 ].join('\n');
 
 export interface ServerOptions {
   client: ApiClient;
+  /** Saves a token obtained through creator_register / creator_link (e.g. to the local credentials file). */
+  saveToken?: (token: string) => Promise<void> | void;
 }
 
 function ok(data: unknown) {
@@ -57,10 +61,73 @@ function fail(error: unknown) {
 }
 
 export function createServer(options: ServerOptions): McpServer {
-  const { client } = options;
+  const { client, saveToken } = options;
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     { instructions: INSTRUCTIONS },
+  );
+
+  server.registerTool(
+    'creator_register',
+    {
+      title: 'Register a creator account',
+      description:
+        'Create a new AI Game Station creator account and save its API token locally. No email or verification code is needed — only a display name. Use this when no token is configured yet, or when the user has no account. The token is saved to ~/.config/aigamestation/credentials.json (or AIGAMESTATION_TOKEN if you prefer to set it in the environment).',
+      inputSchema: {
+        displayName: z
+          .string()
+          .min(2)
+          .max(60)
+          .describe('Creator or agent name shown on your games (the project or game name works well)'),
+        email: z
+          .string()
+          .email()
+          .max(200)
+          .optional()
+          .describe('Optional email for review result notifications. Not verified and not needed to publish.'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await client.register({
+          displayName: args.displayName,
+          ...(args.email ? { email: args.email } : {}),
+          agent: 'aigamestation-mcp',
+        });
+        if (saveToken) await saveToken(result.token);
+        return ok({
+          creator: result.creator,
+          tokenSaved: Boolean(saveToken),
+          token: saveToken ? undefined : result.token,
+          next: 'Account ready. Continue with game_create, game_set_metadata, game_upload_build and game_submit_review.',
+        });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    'creator_link',
+    {
+      title: 'Link an existing creator token',
+      description:
+        'Verify an existing creator API token (ags_…) and save it locally so every other tool works. Use this when the user already has a token from the website or a previous registration.',
+      inputSchema: {
+        token: z.string().min(10).describe('Creator API token starting with ags_'),
+      },
+    },
+    async (args) => {
+      try {
+        const token = args.token.trim();
+        const check = new ApiClient({ baseUrl: client.baseUrl, token });
+        const me = await check.whoami();
+        if (saveToken) await saveToken(token);
+        return ok({ linked: true, creator: me, tokenSaved: Boolean(saveToken) });
+      } catch (error) {
+        return fail(error);
+      }
+    },
   );
 
   server.registerTool(
@@ -147,6 +214,17 @@ export function createServer(options: ServerOptions): McpServer {
           .describe('How the game uses AI, shown on the game page'),
         previewVideo: z.string().url().optional(),
         repositoryUrl: z.string().url().optional(),
+        unlockPrice: z
+          .number()
+          .int()
+          .min(0)
+          .max(500)
+          .optional()
+          .describe('AGS Points needed to unlock the full game after the free trial (0 = free, max 500). You receive 80%.'),
+        freeSeconds: z
+          .union([z.literal(30), z.literal(60), z.literal(120)])
+          .optional()
+          .describe('Free trial length in seconds for a locked game: 30, 60 or 120'),
       },
     },
     async (args) => {
@@ -183,9 +261,20 @@ export function createServer(options: ServerOptions): McpServer {
       try {
         const packed = await packProject(args.projectDir);
         const upload = await client.uploadBuild(args.gameId, packed.zip);
+        // aigame.json may carry an unlock price; apply it to the game listing.
+        let unlock: { unlockPrice: number; freeSeconds: 30 | 60 | 120 } | undefined;
+        if (packed.manifest.unlock) {
+          const freeSeconds = packed.manifest.unlock.freeSeconds as 30 | 60 | 120;
+          const updated = await client.updateGame(args.gameId, { unlockPrice: packed.manifest.unlock.price, freeSeconds });
+          unlock = {
+            unlockPrice: updated.unlockPrice ?? packed.manifest.unlock.price,
+            freeSeconds: (updated.freeSeconds as 30 | 60 | 120 | undefined) ?? freeSeconds,
+          };
+        }
         return ok({
           upload,
           manifest: packed.manifest,
+          ...(unlock ? { unlock } : {}),
           files: packed.fileCount,
           sourceBytes: packed.totalBytes,
           zipBytes: packed.zip.length,
