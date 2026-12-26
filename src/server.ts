@@ -4,7 +4,7 @@ import { ApiClient, ApiError } from './client.js';
 import { ManifestError, packProject } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION = '0.2.0';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games.',
@@ -16,6 +16,14 @@ const INSTRUCTIONS = [
   '4. game_upload_build — point at the local game folder; it must contain aigame.json and the entry HTML file. The tool validates, zips and uploads the build.',
   '5. game_submit_review — queue the game for automated + human review. Review usually takes under 24 hours.',
   '6. game_get_status — poll review state, scores and any issues to fix.',
+  '',
+  'Built-in Game Center (in-game leaderboards) — every live game gets one automatically, no setup:',
+  '- The platform injects the SDK into the play page as window.AIGameStation. Do NOT bundle or copy the SDK, and do NOT call the API from inside the game.',
+  '- At game over call: window.AIGameStation.submitScore(score) — a number, higher is better; each player keeps their best score.',
+  '- Optional: window.AIGameStation.showLeaderboard() opens the platform leaderboard panel; AIGameStation.getUser() returns { signedIn, name }.',
+  '- Always feature-detect: if (!window.AIGameStation || !window.AIGameStation.available) skip the call so the game still works when opened from a local file.',
+  '- The platform adds the player identity, anonymous players work, and signing in moves their scores to the account. Never invent a player id or token in the game.',
+  '- After publishing, read the board with game_get_leaderboard.',
   '',
   'Rules: never ask the user for their password; the token is provided via AIGAMESTATION_TOKEN.',
   'Every game is reviewed before it goes live. Review scores (originality, fun, AI use, polish, performance, compliance) drive discovery — they cannot be bought.',
@@ -241,6 +249,27 @@ export function createServer(options: ServerOptions): McpServer {
     async (args) => {
       try {
         return ok(await client.getAnalytics(args.gameId));
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    'game_get_leaderboard',
+    {
+      title: 'Get in-game leaderboard',
+      description:
+        'Read the built-in Game Center leaderboard for one of your games: each player’s best score, best first, plus the total number of players. Assets the injected window.AIGameStation SDK (AIGameStation.submitScore) feed this board automatically.',
+      inputSchema: {
+        gameId: z.string().min(1).describe('The gameId returned by game_create or game_list'),
+        limit: z.number().int().min(1).max(100).optional().describe('How many top entries to return (default 50)'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        return ok(await client.getScores(args.gameId, args.limit ?? 50));
       } catch (error) {
         return fail(error);
       }

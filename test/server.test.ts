@@ -101,6 +101,18 @@ function startMockApi() {
       }
 
       const analyticsMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/analytics$/);
+      const scoresMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/scores$/);
+      if (method === 'GET' && scoresMatch) {
+        return send(200, {
+          gameId: scoresMatch[1],
+          total: 2,
+          entries: [
+            { rank: 1, name: 'Ada', score: 1200, updatedAt: '2026-01-02T00:00:00.000Z', you: false },
+            { rank: 2, name: 'Player ab12', score: 900, updatedAt: '2026-01-01T00:00:00.000Z', you: true },
+          ],
+          you: { rank: 2, score: 900 },
+        });
+      }
       if (method === 'GET' && analyticsMatch) {
         return send(200, { plays: 12, uniquePlayers: 9, avgRating: 4.5, ratingCount: 2 });
       }
@@ -177,6 +189,7 @@ describe('aigamestation MCP server', () => {
       [
         'game_create',
         'game_get_analytics',
+        'game_get_leaderboard',
         'game_get_status',
         'game_list',
         'game_set_metadata',
@@ -250,6 +263,16 @@ describe('aigamestation MCP server', () => {
       arguments: { gameId: game.id },
     });
     expect(JSON.parse(textOf(analytics))).toMatchObject({ plays: 12, uniquePlayers: 9 });
+
+    const board = await mcpClient.callTool({
+      name: 'game_get_leaderboard',
+      arguments: { gameId: game.id, limit: 10 },
+    });
+    expect(board.isError).toBeFalsy();
+    const parsedBoard = JSON.parse(textOf(board));
+    expect(parsedBoard).toMatchObject({ gameId: game.id, total: 2, you: { rank: 2, score: 900 } });
+    expect(parsedBoard.entries[0]).toMatchObject({ rank: 1, name: 'Ada', score: 1200 });
+    expect(parsedBoard.entries).toHaveLength(2);
 
     const listed = await mcpClient.callTool({ name: 'game_list', arguments: {} });
     expect(JSON.parse(textOf(listed)).games).toHaveLength(1);

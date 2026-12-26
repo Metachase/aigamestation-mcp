@@ -63,6 +63,21 @@ export interface CreateGameInput {
   description?: string;
 }
 
+export interface ScoreEntry {
+  rank: number;
+  name: string;
+  score: number;
+  updatedAt: string;
+  you: boolean;
+}
+
+export interface ScoreBoard {
+  gameId: string;
+  total: number;
+  entries: ScoreEntry[];
+  you: { rank: number; score: number } | null;
+}
+
 export interface UpdateGameInput {
   name?: string;
   description?: string;
@@ -247,6 +262,14 @@ export class ApiClient {
     return this.request<Analytics>(
       'GET',
       `/v1/games/${encodeURIComponent(gameId)}/analytics`,
+    );
+  }
+
+  /** Built-in Game Center leaderboard: each player's best score, best first. */
+  getScores(gameId: string, limit = 50): Promise<ScoreBoard> {
+    return this.request<ScoreBoard>(
+      'GET',
+      `/v1/games/${encodeURIComponent(gameId)}/scores?limit=${limit}`,
     );
   }
 }

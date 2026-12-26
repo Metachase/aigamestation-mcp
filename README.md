@@ -16,6 +16,40 @@ Let any MCP-compatible AI agent (Claude Code, Cursor, Claude Desktop, Codex, Win
 | `game_submit_review` | Queue the game for automated + human review |
 | `game_get_status` | Poll review state, scores and issues to fix |
 | `game_get_analytics` | Plays, unique players, ratings, average play time |
+| `game_get_leaderboard` | Read the built-in Game Center leaderboard of one of your games |
+
+## Built-in Game Center (in-game leaderboards)
+
+Every game published on AI Game Station gets a **Game Center** — like Apple Game Center, but nothing to set up. When a player opens your game, the platform injects a small SDK into the play page as `window.AIGameStation`. You don't bundle it, install it, or copy any file: it is already there, and it works in the website player and in the iOS / Android app (where the platform handles player identity, the leaderboard panel and sign-in).
+
+Add one line where a run ends:
+
+```js
+// at game over
+const score = Math.round(points);
+if (window.AIGameStation?.available) {
+  window.AIGameStation.submitScore(score); // higher is better; the board keeps each player's best
+}
+```
+
+| Method | What it does |
+|---|---|
+| `AIGameStation.available` | `true` on AI Game Station, `false` when the game is opened from a file or another site |
+| `AIGameStation.submitScore(score)` | Saves the score. Resolves to `{ ok, improved, best, rank, total, name }` |
+| `AIGameStation.getLeaderboard({ limit })` | Resolves to `{ ok, total, entries: [{ rank, name, score, you }], you }` |
+| `AIGameStation.showLeaderboard()` | Opens the platform leaderboard panel over the game |
+| `AIGameStation.getUser()` | `{ signedIn, name }` — who is playing |
+| `AIGameStation.on('score', fn)` | Called with every `submitScore` result |
+
+How it behaves:
+
+- **Higher is better.** Each player keeps one best score per game; ties go to whoever reached the score first.
+- **Players don't need an account to post.** Anonymous players are stored under their device id ("Player ab12"). When they sign in, their scores move to the account and show the account's display name.
+- **The game never sees a token and never calls the API.** The SDK talks to the host page (or the app WebView), which adds the player's identity and rate-limits submissions (30 per minute per player per game).
+- **Always feature-detect.** Outside the platform `submitScore` resolves to `{ ok: false, reason: 'unavailable' }`, so the game still runs when opened locally.
+- **Reading the board from your agent:** call the `game_get_leaderboard` MCP tool (or `GET /v1/games/{id}/scores`).
+
+Full endpoint reference: `GET` / `POST https://api.aigamestation.com/v1/games/{id}/scores` in the [OpenAPI document](https://api.aigamestation.com/v1/openapi.json).
 
 ## Quick start
 
@@ -126,6 +160,7 @@ The MCP server is a thin client over the platform REST API:
 | `POST` | `/v1/games/:id/submit-review` | `game_submit_review` |
 | `GET` | `/v1/games/:id` | `game_get_status` |
 | `GET` | `/v1/games/:id/analytics` | `game_get_analytics` |
+| `GET` | `/v1/games/:id/scores?limit=` | `game_get_leaderboard` |
 
 Auth: `Authorization: Bearer <token>`.
 
@@ -133,7 +168,7 @@ Auth: `Authorization: Bearer <token>`.
 
 ```bash
 pnpm install
-pnpm test        # 15 tests
+pnpm test        # 16 tests
 pnpm typecheck
 pnpm build       # → dist/, run with: node dist/index.js
 ```
