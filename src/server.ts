@@ -72,7 +72,7 @@ export function createServer(options: ServerOptions): McpServer {
     {
       title: 'Register a creator account',
       description:
-        'Create a new AI Game Station creator account and save its API token locally. No email or verification code is needed — only a display name. Use this when no token is configured yet, or when the user has no account. The token is saved to ~/.config/aigamestation/credentials.json (or AIGAMESTATION_TOKEN if you prefer to set it in the environment).',
+        'Create a new AI Game Station creator account and save its API token locally. No email or verification code is needed — only a display name. Use this when no token is configured yet, or when the user has no account. The token is saved to ~/.config/aigamestation/credentials.json (or AIGAMESTATION_TOKEN if you prefer to set it in the environment). If the user gives an email that already belongs to a player account, the creator is linked to that account automatically.',
       inputSchema: {
         displayName: z
           .string()
@@ -84,7 +84,7 @@ export function createServer(options: ServerOptions): McpServer {
           .email()
           .max(200)
           .optional()
-          .describe('Optional email for review result notifications. Not verified and not needed to publish.'),
+          .describe('Optional email for review result notifications. If a player account uses this email, the creator is linked to it automatically so both sides show together after sign-in. Not verified and not needed to publish.'),
       },
     },
     async (args) => {
@@ -100,6 +100,7 @@ export function createServer(options: ServerOptions): McpServer {
           tokenSaved: Boolean(saveToken),
           token: saveToken ? undefined : result.token,
           next: 'Account ready. Continue with game_create, game_set_metadata, game_upload_build and game_submit_review.',
+          binding: 'To see your games in the app or on your Account page, link this creator to your player account: sign in with email at aigamestation.com/account (same email links automatically) or paste the creator token from ~/.config/aigamestation/credentials.json under Account → Creator.',
         });
       } catch (error) {
         return fail(error);

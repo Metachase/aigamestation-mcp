@@ -73,6 +73,8 @@ claude mcp add aigamestation \
 
 Token lookup order: `AIGAMESTATION_TOKEN`, then the token saved by `creator_register` / `creator_link`.
 
+**One account for playing and creating.** Your creator account links to your player account (email sign-in at <https://aigamestation.com/account>), so points, orders and the games you published show up together on the web Account page and in the app under Account → Creator · My games. Creators registered with the same email are linked automatically; otherwise paste the creator token from `~/.config/aigamestation/credentials.json` under Account → Creator (or in the app). Publishing still happens here or at <https://aigamestation.com/creator>.
+
 **Cursor** (`.cursor/mcp.json`)
 
 ```json
