@@ -1,6 +1,6 @@
 {
   "name": "@aigamestation/mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "MCP server for AI Game Station — publish, review and track AI-generated browser games (with built-in Game Center leaderboards) from Claude Code, Cursor and any MCP-compatible agent.",
   "type": "module",
   "license": "MIT",
