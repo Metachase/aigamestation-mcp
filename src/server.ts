@@ -17,7 +17,7 @@ const INSTRUCTIONS = [
   '2. game_create — create a draft and get its gameId.',
   '3. game_set_metadata — fill in name, description, tags, age rating and AI disclosure.',
   '4. game_upload_build — point at the local game folder; it must contain aigame.json and the entry HTML file. The tool validates, zips and uploads the build. If aigame.json has a "cover" image (PNG/JPEG/WebP, 2 MB max, 16:9) it is uploaded too, so cards and the game page show real art instead of the generated poster. game_upload_cover replaces the cover on its own.',
-  '5. game_submit_review — queue the game for automated + human review. Review usually takes under 24 hours.',
+  '5. game_submit_review — queue the game for automated + human review. Review usually takes under 24 hours. To update a live game, run game_upload_build with the new build and game_submit_review again: the current version stays live until the update is approved.',
   '6. game_get_status — poll review state, scores and any issues to fix.',
   '',
   'Built-in Game Center (in-game leaderboards) — every live game gets one automatically, no setup:',
@@ -333,7 +333,7 @@ export function createServer(options: ServerOptions): McpServer {
     {
       title: 'Submit game for review',
       description:
-        'Submit the game for automated + human review. Review checks content safety, playability, performance, AI cost and compliance, then assigns editorial scores. Poll progress with game_get_status.',
+        'Submit the game (its latest uploaded build) for automated + human review. Review checks content safety, playability, performance, AI cost and compliance, then assigns editorial scores. Poll progress with game_get_status. For a live game this starts an update review: upload the new build with game_upload_build first, then submit; the approved version keeps serving until the update is approved, and a rejected update leaves the game live.',
       inputSchema: {
         gameId: z.string().min(1).describe('The gameId to submit'),
       },
