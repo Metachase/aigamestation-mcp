@@ -111,6 +111,13 @@ export interface UploadBuildResult {
   bytes?: number;
 }
 
+export interface UploadCoverResult {
+  ok: boolean;
+  cover: 'png' | 'jpg' | 'webp';
+  bytes: number;
+  coverUrl: string;
+}
+
 export class ApiClient {
   readonly baseUrl: string;
   readonly token: string;
@@ -251,6 +258,44 @@ export class ApiClient {
 
   getGame(gameId: string): Promise<Game> {
     return this.request<Game>('GET', `/v1/games/${encodeURIComponent(gameId)}`);
+  }
+
+  /** Uploads the cover image (multipart field "cover"). PNG, JPEG or WebP, max 2 MB. */
+  async uploadCover(gameId: string, image: Buffer, filename: string, mimeType: string): Promise<UploadCoverResult> {
+    const form = new FormData();
+    form.append('cover', new Blob([new Uint8Array(image)], { type: mimeType }), filename);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/v1/games/${encodeURIComponent(gameId)}/cover`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/json' },
+        body: form,
+      });
+    } catch (error) {
+      throw new ApiError(
+        `Could not reach AI Game Station API at ${this.baseUrl}: ${(error as Error).message}`,
+        0,
+        'network_error',
+      );
+    }
+    const text = await response.text();
+    let data: unknown = undefined;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = undefined;
+      }
+    }
+    if (!response.ok) {
+      const err = data as { error?: { code?: string; message?: string }; message?: string } | undefined;
+      throw new ApiError(
+        `Cover upload failed (${response.status}): ${err?.error?.message ?? err?.message ?? response.statusText}`,
+        response.status,
+        err?.error?.code,
+      );
+    }
+    return data as UploadCoverResult;
   }
 
   async uploadBuild(gameId: string, zip: Buffer, filename = 'build.zip'): Promise<UploadBuildResult> {

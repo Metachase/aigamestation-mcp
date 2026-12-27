@@ -1,7 +1,9 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ApiClient, ApiError } from './client.js';
-import { ManifestError, packProject } from './manifest.js';
+import { MAX_COVER_BYTES, ManifestError, coverFormat, packProject, readCover } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
 export const SERVER_VERSION = '0.3.0';
@@ -14,7 +16,7 @@ const INSTRUCTIONS = [
   '1. whoami — confirm the creator account behind the token.',
   '2. game_create — create a draft and get its gameId.',
   '3. game_set_metadata — fill in name, description, tags, age rating and AI disclosure.',
-  '4. game_upload_build — point at the local game folder; it must contain aigame.json and the entry HTML file. The tool validates, zips and uploads the build.',
+  '4. game_upload_build — point at the local game folder; it must contain aigame.json and the entry HTML file. The tool validates, zips and uploads the build. If aigame.json has a "cover" image (PNG/JPEG/WebP, 2 MB max, 16:9) it is uploaded too, so cards and the game page show real art instead of the generated poster. game_upload_cover replaces the cover on its own.',
   '5. game_submit_review — queue the game for automated + human review. Review usually takes under 24 hours.',
   '6. game_get_status — poll review state, scores and any issues to fix.',
   '',
@@ -261,7 +263,10 @@ export function createServer(options: ServerOptions): McpServer {
     async (args) => {
       try {
         const packed = await packProject(args.projectDir);
+        // Validate the cover before uploading anything, so a bad image fails the whole step cleanly.
+        const cover = await readCover(args.projectDir, packed.manifest);
         const upload = await client.uploadBuild(args.gameId, packed.zip);
+        const uploadedCover = cover ? await client.uploadCover(args.gameId, cover.buffer, cover.filename, cover.mimeType) : undefined;
         // aigame.json may carry an unlock price; apply it to the game listing.
         let unlock: { unlockPrice: number; freeSeconds: 30 | 60 | 120 } | undefined;
         if (packed.manifest.unlock) {
@@ -275,11 +280,48 @@ export function createServer(options: ServerOptions): McpServer {
         return ok({
           upload,
           manifest: packed.manifest,
+          ...(uploadedCover ? { cover: uploadedCover } : {}),
           ...(unlock ? { unlock } : {}),
           files: packed.fileCount,
           sourceBytes: packed.totalBytes,
           zipBytes: packed.zip.length,
         });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    'game_upload_cover',
+    {
+      title: 'Upload game cover image',
+      description:
+        'Upload or replace the game cover (store card / feed / game page artwork). PNG, JPEG or WebP, max 2 MB; 16:9 such as 1280x720 looks best. Optional — without a cover the platform draws a poster from the game name. Usually the cover is uploaded automatically by game_upload_build from the "cover" field in aigame.json; use this to change it on its own.',
+      inputSchema: {
+        gameId: z.string().min(1).describe('The gameId returned by game_create'),
+        imagePath: z.string().min(1).describe('Absolute path to a PNG, JPEG or WebP image (max 2 MB)'),
+      },
+    },
+    async (args) => {
+      try {
+        const absolute = path.resolve(args.imagePath);
+        const stat = await fs.stat(absolute).catch(() => null);
+        if (!stat || !stat.isFile()) {
+          throw new ManifestError(`Image not found: ${args.imagePath}`);
+        }
+        if (stat.size > MAX_COVER_BYTES) {
+          throw new ManifestError(
+            `Cover image is ${(stat.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+          );
+        }
+        const buffer = await fs.readFile(absolute);
+        const format = coverFormat(buffer);
+        if (!format) {
+          throw new ManifestError('Cover image must be a PNG, JPEG or WebP file.');
+        }
+        const mimeType = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp';
+        return ok(await client.uploadCover(args.gameId, buffer, `cover.${format}`, mimeType));
       } catch (error) {
         return fail(error);
       }

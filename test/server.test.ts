@@ -99,6 +99,18 @@ function startMockApi() {
         return send(200, { version: '0.1.0', status: 'uploaded', bytes: body.length });
       }
 
+      const coverMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/cover$/);
+      if (method === 'POST' && coverMatch) {
+        const contentType = String(req.headers['content-type'] ?? '');
+        if (!contentType.includes('multipart/form-data')) {
+          return send(400, { error: { code: 'bad_request', message: 'multipart required' } });
+        }
+        if (!body.includes('name="cover"') || !body.includes('cover.png')) {
+          return send(400, { error: { code: 'bad_request', message: 'cover attachment missing' } });
+        }
+        return send(200, { ok: true, cover: 'png', bytes: body.length, coverUrl: `https://api.aigamestation.com/v1/public/games/${coverMatch[1]}/cover?v=png` });
+      }
+
       const submitMatch = url.pathname.match(/^\/v1\/games\/([^/]+)\/submit-review$/);
       if (method === 'POST' && submitMatch) {
         const id = submitMatch[1];
@@ -203,6 +215,7 @@ describe('aigamestation MCP server', () => {
         'game_set_metadata',
         'game_submit_review',
         'game_upload_build',
+        'game_upload_cover',
         'whoami',
       ].sort(),
     );
@@ -284,6 +297,49 @@ describe('aigamestation MCP server', () => {
 
     const listed = await mcpClient.callTool({ name: 'game_list', arguments: {} });
     expect(JSON.parse(textOf(listed)).games).toHaveLength(1);
+  });
+
+  it('uploads the cover from aigame.json with the build, and can replace it on its own', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const coverDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-cover-'));
+    try {
+      await fs.writeFile(
+        path.join(coverDir, 'aigame.json'),
+        JSON.stringify({
+          name: 'Covered',
+          description: 'A tiny game that ships with its own cover art.',
+          aiDisclosure: 'Uses an LLM for dialogue.',
+          cover: 'cover.png',
+        }),
+      );
+      await fs.writeFile(path.join(coverDir, 'index.html'), '<!doctype html><title>Covered</title>');
+      await fs.writeFile(path.join(coverDir, 'cover.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+
+      const created = await mcpClient.callTool({
+        name: 'game_create',
+        arguments: { name: 'Covered', description: 'A tiny game that ships with its own cover art.' },
+      });
+      const game = JSON.parse(textOf(created));
+
+      const uploaded = await mcpClient.callTool({ name: 'game_upload_build', arguments: { gameId: game.id, projectDir: coverDir } });
+      expect(uploaded.isError).toBeFalsy();
+      expect(JSON.parse(textOf(uploaded)).cover).toMatchObject({ ok: true, cover: 'png', coverUrl: expect.stringContaining(`/v1/public/games/${game.id}/cover`) });
+
+      const coverOnly = await mcpClient.callTool({ name: 'game_upload_cover', arguments: { gameId: game.id, imagePath: path.join(coverDir, 'cover.png') } });
+      expect(coverOnly.isError).toBeFalsy();
+      expect(JSON.parse(textOf(coverOnly))).toMatchObject({ ok: true, cover: 'png' });
+
+      await fs.writeFile(path.join(coverDir, 'notes.txt'), 'not an image');
+      const bad = await mcpClient.callTool({ name: 'game_upload_cover', arguments: { gameId: game.id, imagePath: path.join(coverDir, 'notes.txt') } });
+      expect(bad.isError).toBe(true);
+      expect(textOf(bad)).toMatch(/PNG, JPEG or WebP/);
+
+      const missing = await mcpClient.callTool({ name: 'game_upload_cover', arguments: { gameId: game.id, imagePath: path.join(coverDir, 'nope.png') } });
+      expect(missing.isError).toBe(true);
+      expect(textOf(missing)).toMatch(/Image not found/);
+    } finally {
+      await fs.rm(coverDir, { recursive: true, force: true });
+    }
   });
 
   it('returns a helpful error when the project folder has no manifest', async () => {

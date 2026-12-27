@@ -14,7 +14,8 @@ Let any MCP-compatible AI agent (Claude Code, Cursor, Claude Desktop, Codex, Win
 | `game_list` | List your games and their status |
 | `game_create` | Create a new game draft |
 | `game_set_metadata` | Set name, description, tags, age rating, AI disclosure, links, AGS Points unlock price and free trial length |
-| `game_upload_build` | Validate `aigame.json`, zip the folder and upload the build |
+| `game_upload_build` | Validate `aigame.json`, zip the folder, upload the build and (when `cover` is set) the cover image |
+| `game_upload_cover` | Upload or replace the game cover image (PNG/JPEG/WebP, max 2 MB) |
 | `game_submit_review` | Queue the game for automated + human review |
 | `game_get_status` | Poll review state, scores and issues to fix |
 | `game_get_analytics` | Plays, unique players, ratings, average play time |
@@ -151,7 +152,8 @@ Place at the root of the game folder (the folder you upload):
   "tags": ["adventure", "roguelike"],
   "ageRating": "13+",
   "aiDisclosure": "Uses an LLM to narrate rooms and NPC dialogue.",
-  "screenshots": ["screenshots/cover.png"],
+  "cover": "art/cover.png",
+  "screenshots": ["screenshots/play.png"],
   "externalDomains": ["api.example.com"]
 }
 ```
@@ -164,7 +166,8 @@ Place at the root of the game folder (the folder you upload):
 | `tags` | no | Up to 8 |
 | `ageRating` | no | `all` \| `13+` (default) \| `16+` \| `18+` |
 | `aiDisclosure` | yes | How the game uses AI (shown on the game page) |
-| `screenshots` | no | Up to 6 paths inside the project |
+| `cover` | no | Store cover / logo: a PNG, JPEG or WebP image inside the project, max 2 MB (16:9, e.g. 1280×720, looks best). Uploaded with the build; without one the platform draws a poster from the game name |
+| `screenshots` | no | Up to 6 paths inside the project (validated, not uploaded yet) |
 | `previewVideo` | no | Path inside the project |
 | `externalDomains` | no | Origins the game calls at runtime |
 | `repositoryUrl` | no | Public source repo |
@@ -182,6 +185,7 @@ The MCP server is a thin client over the platform REST API:
 | `POST` | `/v1/games` | `game_create` |
 | `PATCH` | `/v1/games/:id` | `game_set_metadata` |
 | `POST` | `/v1/games/:id/builds` (multipart `build`) | `game_upload_build` |
+| `POST` | `/v1/games/:id/cover` (multipart `cover`) | `game_upload_build`, `game_upload_cover` |
 | `POST` | `/v1/games/:id/submit-review` | `game_submit_review` |
 | `GET` | `/v1/games/:id` | `game_get_status` |
 | `GET` | `/v1/games/:id/analytics` | `game_get_analytics` |

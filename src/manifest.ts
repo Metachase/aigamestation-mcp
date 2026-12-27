@@ -16,6 +16,7 @@ const IGNORED_NAMES = new Set([
 ]);
 
 export const MAX_BUILD_BYTES = 50 * 1024 * 1024;
+export const MAX_COVER_BYTES = 2 * 1024 * 1024;
 export const MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024;
 export const MAX_FILES = 2000;
 
@@ -27,6 +28,13 @@ export const manifestSchema = z.object({
   ageRating: z.enum(['all', '13+', '16+', '18+']).default('13+'),
   /** How the game uses AI — shown on the game page. */
   aiDisclosure: z.string().min(3).max(280),
+  /**
+   * Store cover / logo: path inside the project to a PNG, JPEG or WebP image
+   * (max 2 MB; 16:9, e.g. 1280x720, looks best). Optional — without one the
+   * platform draws a poster from the game name. When set, game_upload_build
+   * uploads it along with the build.
+   */
+  cover: z.string().min(1).optional(),
   screenshots: z.array(z.string().min(1)).max(6).default([]),
   previewVideo: z.string().min(1).optional(),
   /** Origins the game may call at runtime (e.g. its own API). */
@@ -136,7 +144,7 @@ export async function packProject(projectDir: string): Promise<PackResult> {
     throw new ManifestError(`entry file not found: ${manifest.entry}`);
   }
 
-  for (const file of [...manifest.screenshots, ...(manifest.previewVideo ? [manifest.previewVideo] : [])]) {
+  for (const file of [...manifest.screenshots, ...(manifest.previewVideo ? [manifest.previewVideo] : []), ...(manifest.cover ? [manifest.cover] : [])]) {
     const absolute = path.resolve(root, file);
     if (!absolute.startsWith(root + path.sep)) {
       throw new ManifestError(`Asset path must stay inside the project: ${file}`);
@@ -189,6 +197,58 @@ export async function packProject(projectDir: string): Promise<PackResult> {
   }
 
   return { manifest, zip, fileCount: files.length, totalBytes };
+}
+
+export type CoverFormat = 'png' | 'jpg' | 'webp';
+
+export interface CoverFile {
+  buffer: Buffer;
+  filename: string;
+  mimeType: string;
+  format: CoverFormat;
+}
+
+/** Sniffs PNG, JPEG or WebP from the first bytes (the extension is not trusted). */
+export function coverFormat(buffer: Uint8Array): CoverFormat | undefined {
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return 'png';
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
+  const head = Buffer.from(buffer.subarray(0, 12)).toString('latin1');
+  if (buffer.length >= 12 && head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'webp';
+  return undefined;
+}
+
+/**
+ * Reads the cover image named by the manifest's `cover` field, checking that
+ * it stays inside the project, is a real PNG/JPEG/WebP and fits the 2 MB limit.
+ */
+export async function readCover(projectDir: string, manifest: Manifest): Promise<CoverFile | undefined> {
+  if (!manifest.cover) return undefined;
+  const root = await fs.realpath(path.resolve(projectDir)).catch(() => null);
+  if (!root) throw new ManifestError(`Project directory does not exist: ${projectDir}`);
+  const absolute = path.resolve(root, manifest.cover);
+  if (!absolute.startsWith(root + path.sep)) {
+    throw new ManifestError(`Asset path must stay inside the project: ${manifest.cover}`);
+  }
+  const real = await fs.realpath(absolute).catch(() => null);
+  if (!real || !real.startsWith(root + path.sep)) {
+    throw new ManifestError(`Cover image not found (or points outside the project): ${manifest.cover}`);
+  }
+  const stat = await fs.stat(real).catch(() => null);
+  if (!stat || !stat.isFile()) {
+    throw new ManifestError(`Cover image not found: ${manifest.cover}`);
+  }
+  if (stat.size > MAX_COVER_BYTES) {
+    throw new ManifestError(
+      `Cover image is ${(stat.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+    );
+  }
+  const buffer = await fs.readFile(real);
+  const format = coverFormat(buffer);
+  if (!format) {
+    throw new ManifestError(`Cover image must be a PNG, JPEG or WebP file: ${manifest.cover}`);
+  }
+  const mimeType = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp';
+  return { buffer, filename: `cover.${format}`, mimeType, format };
 }
 
 /** Exposed for tests: build a zip from an explicit file list (unused in production). */

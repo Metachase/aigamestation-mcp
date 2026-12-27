@@ -2,7 +2,9 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ManifestError, packProject, readManifest } from '../src/manifest.js';
+import { ManifestError, coverFormat, packProject, readCover, readManifest } from '../src/manifest.js';
+
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
 const VALID = {
   name: 'Lantern Bearer',
@@ -110,5 +112,56 @@ describe('manifest', () => {
 
   it('rejects a directory that does not exist', async () => {
     await expect(packProject(path.join(dir, 'nope'))).rejects.toBeInstanceOf(ManifestError);
+  });
+
+  describe('cover image', () => {
+    it('is optional', async () => {
+      await writeManifest(VALID);
+      const manifest = await readManifest(dir);
+      expect(manifest.cover).toBeUndefined();
+      expect(await readCover(dir, manifest)).toBeUndefined();
+    });
+
+    it('reads a PNG cover listed in aigame.json', async () => {
+      await fs.mkdir(path.join(dir, 'art'));
+      await fs.writeFile(path.join(dir, 'art', 'cover.png'), PNG_BYTES);
+      await writeManifest({ ...VALID, cover: 'art/cover.png' });
+      const manifest = await readManifest(dir);
+      const cover = await readCover(dir, manifest);
+      expect(cover).toMatchObject({ format: 'png', mimeType: 'image/png', filename: 'cover.png' });
+      expect(cover?.buffer.equals(PNG_BYTES)).toBe(true);
+    });
+
+    it('sniffs PNG, JPEG and WebP and rejects anything else', () => {
+      expect(coverFormat(PNG_BYTES)).toBe('png');
+      expect(coverFormat(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe('jpg');
+      expect(coverFormat(Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1'))).toBe('webp');
+      expect(coverFormat(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeUndefined();
+      expect(coverFormat(Buffer.from('GIF89a'))).toBeUndefined();
+    });
+
+    it('rejects a cover that is missing, not an image, too large or outside the project', async () => {
+      await writeManifest({ ...VALID, cover: 'art/missing.png' });
+      await expect(packProject(dir)).rejects.toThrow(/Asset listed in aigame\.json not found/);
+
+      await fs.writeFile(path.join(dir, 'art.svg'), '<svg/>');
+      await writeManifest({ ...VALID, cover: 'art.svg' });
+      await expect(readCover(dir, await readManifest(dir))).rejects.toThrow(/must be a PNG, JPEG or WebP/);
+
+      const big = Buffer.alloc(2 * 1024 * 1024 + 1);
+      PNG_BYTES.copy(big);
+      await fs.writeFile(path.join(dir, 'big.png'), big);
+      await writeManifest({ ...VALID, cover: 'big.png' });
+      await expect(readCover(dir, await readManifest(dir))).rejects.toThrow(/limit is 2 MB/);
+
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-outside-'));
+      try {
+        await fs.writeFile(path.join(outside, 'secret.png'), PNG_BYTES);
+        await writeManifest({ ...VALID, cover: '../secret.png' });
+        await expect(packProject(dir)).rejects.toThrow(/Asset path must stay inside the project/);
+      } finally {
+        await fs.rm(outside, { recursive: true, force: true });
+      }
+    });
   });
 });
