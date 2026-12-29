@@ -5,6 +5,7 @@ import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ApiClient } from './client.js';
 import { createServer, SERVER_VERSION } from './server.js';
+import { startPrompt } from './prompt.js';
 
 const DEFAULT_API_URL = 'https://api.aigamestation.com';
 
@@ -39,6 +40,7 @@ review and track AI-made games.
 
 Usage:
   AIGAMESTATION_TOKEN=ags_xxx aigamestation-mcp
+  aigamestation-mcp prompt   Print the copy-paste brief for a developer's AI assistant
 
 Environment:
   AIGAMESTATION_TOKEN     Creator API token (optional). Without it, the agent can
@@ -60,6 +62,12 @@ async function main(): Promise<void> {
   }
   if (args.includes('-h') || args.includes('--help')) {
     printHelp();
+    return;
+  }
+  if (args[0] === 'prompt') {
+    // No token or network needed: this is the brief a developer pastes into
+    // their AI assistant so it knows how to build and publish the game.
+    process.stdout.write(`${startPrompt()}\n`);
     return;
   }
 

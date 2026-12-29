@@ -11,13 +11,14 @@ Let any MCP-compatible AI agent (Claude Code, Cursor, Claude Desktop, Codex, Win
 | `creator_register` | Create a creator account with just a display name and save the token locally (no email or code) |
 | `creator_link` | Verify an existing `ags_…` token and save it locally |
 | `whoami` | Show the creator account behind the token |
+| `game_start` | Returns a ready-to-paste brief for the AI that builds the game (setup, build rules, Game Center, listing, images, publish steps). Also available without an MCP client: `npx -y @aigamestation/mcp prompt` |
 | `game_list` | List your games and their status |
 | `game_inspect_build` | Read-only preflight for a game folder or a ready-made `.zip`: title, images with pixel sizes, cover candidates, external scripts the play sandbox blocks, Game Center usage, manifest state, and what is still missing |
 | `game_create` | Create a new game draft |
 | `game_set_metadata` | Set name, description, tags, age rating, AI disclosure, links, AGS Points unlock price and free trial length |
 | `game_upload_build` | Upload a build from a folder (`projectDir`) or a ready-made zip (`zipPath`), with optional `metadata`, `coverPath` or `coverUrl`. `aigame.json` is optional when `metadata` is passed |
 | `game_publish` | One call: create the game (or update `gameId`), upload the folder/zip and cover, apply the listing and submit for review |
-| `game_upload_cover` | Upload or replace the cover from `imagePath` or `imageUrl` (PNG/JPEG/WebP, max 2 MB) |
+| `game_upload_cover` | Upload or replace the cover from `imagePath` or `imageUrl`. Any 16:9 PNG/JPEG/WebP up to 12 MB: it is centre-cropped to 16:9, resized to 1280×720 and re-encoded as JPEG before upload |
 | `game_submit_review` | Queue the game (or an update to a live game) for automated + human review |
 | `game_get_status` | Poll review state, scores, issues to fix and hints (e.g. no cover yet) |
 | `game_get_analytics` | Plays, unique players, ratings, average play time |
@@ -63,6 +64,8 @@ Full endpoint reference: `GET` / `POST https://api.aigamestation.com/v1/games/{i
 ```bash
 claude mcp add aigamestation -- npx -y @aigamestation/mcp
 ```
+
+**Handing the workflow to another AI?** `npx -y @aigamestation/mcp prompt` prints a ready-to-paste brief (build rules, Game Center, listing fields, images, the exact tool calls). The `game_start` tool returns the same text.
 
 **Already have a token?** Create one at <https://aigamestation.com/developers/tokens>, then either pass it in the environment or ask the agent to call `creator_link`.
 
@@ -146,7 +149,7 @@ The agent:
 
 1. calls `game_inspect_build` on the zip — it detects the title, language, images (with pixel sizes: is one 16:9 and big enough to be a cover?), external hosts, and whether the game calls `window.AIGameStation.submitScore`;
 2. fills the listing in English (name, description, tags, age rating) and **asks you for the AI disclosure** (mandatory — how the game uses AI) if it cannot tell;
-3. if there is no cover image, **asks you for a 16:9 cover (1280×720, max 2 MB) or offers to create one** from a screenshot of the game. A cover is optional: without one the platform draws a poster from the title, so publishing is never blocked on it;
+3. if there is no cover image, **asks you for a 16:9 cover (1280×720 or larger; it is resized automatically) or offers to create one** from a screenshot of the game. A cover is optional: without one the platform draws a poster from the title, so publishing is never blocked on it;
 4. calls `game_publish` with the zip path, the listing and the cover — the MCP server writes `aigame.json` into the upload, re-packs the zip with the game files at the root (a single wrapping folder is stripped), uploads the cover and submits for review. The cover can be set or replaced later with `game_upload_cover`.
 
 A zip with `aigame.json` inside works the same way; fields passed to the tool override the file.
@@ -181,8 +184,8 @@ Place at the root of the game folder (the folder you upload):
 | `tags` | no | Up to 8 |
 | `ageRating` | no | `all` \| `13+` (default) \| `16+` \| `18+` |
 | `aiDisclosure` | yes | How the game uses AI (shown on the game page) |
-| `cover` | no | Store cover / logo: a PNG, JPEG or WebP image inside the project, max 2 MB (16:9, e.g. 1280×720, looks best). Uploaded with the build — or pass `coverPath` / `coverUrl` to the tool instead; without one the platform draws a poster from the game name |
-| `screenshots` | no | Up to 6 paths inside the project (validated, not uploaded yet) |
+| `cover` | no | Store cover / logo: a 16:9 PNG, JPEG or WebP image inside the project, 1280×720 or larger (up to 12 MB). It is centre-cropped to 16:9, resized to 1280×720 and re-encoded as JPEG on upload — no manual resizing. Or pass `coverPath` / `coverUrl` to the tool instead; without one the platform draws a poster from the game name |
+| `screenshots` | no | Up to 6 paths inside the project, 1280×720 (validated; keep them small — they travel inside the zip) |
 | `previewVideo` | no | Path inside the project |
 | `externalDomains` | no | Origins the game calls at runtime |
 | `repositoryUrl` | no | Public source repo |

@@ -1,6 +1,6 @@
 import { loadFolder, loadZip, type BuildEntry, type LoadedSource } from './archive.js';
 import { imageSize } from './images.js';
-import { MANIFEST_FILENAME, MAX_COVER_BYTES, manifestSchema, type Manifest } from './manifest.js';
+import { MANIFEST_FILENAME, MAX_COVER_INPUT_BYTES, manifestSchema, type Manifest } from './manifest.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -208,7 +208,7 @@ function inspectLoaded(source: LoadedSource, targetPath: string): InspectResult 
     if (!IMAGE_FILE.test(entry.name)) continue;
     const info = imageSize(entry.data);
     const aspect = info ? info.width / info.height : undefined;
-    const usableAsCover = Boolean(info && info.width >= 640 && aspect !== undefined && aspect >= 1.5 && aspect <= 1.95 && entry.size <= MAX_COVER_BYTES);
+    const usableAsCover = Boolean(info && info.width >= 640 && aspect !== undefined && aspect >= 1.5 && aspect <= 1.95 && entry.size <= MAX_COVER_INPUT_BYTES);
     const likely: InspectedImage['likely'] =
       usableAsCover ? 'cover'
         : info && aspect !== undefined && aspect >= 0.85 && aspect <= 1.15 && info.width <= 1024 ? 'icon'
@@ -278,15 +278,17 @@ function inspectLoaded(source: LoadedSource, targetPath: string): InspectResult 
     missing.push({
       item: 'cover',
       required: false,
-      hint: `No cover image (store card / game page artwork). Recommended: 16:9 PNG/JPEG/WebP, 1280x720, max 2 MB. ${suggestion}`,
+      hint: `No cover image (store card / game page artwork). Recommended: 16:9 PNG/JPEG/WebP at 1280x720 or larger — it is resized to 1280x720 and compressed automatically before upload. ${suggestion}`,
     });
     next.push(
       'Cover: ask the user whether they have a cover image; if not, offer to create one (a screenshot of the running game at 1280x720 works well) and upload it with game_upload_cover (imagePath or imageUrl) or pass coverPath. A cover is optional — without one the platform draws a poster from the title — so never block publishing on it.',
     );
   } else if (manifest.cover) {
     const coverEntry = byName.get(manifest.cover);
-    if (coverEntry && coverEntry.size > MAX_COVER_BYTES) {
-      next.push(`The cover "${manifest.cover}" is ${(coverEntry.size / 1024 / 1024).toFixed(1)} MB; the limit is 2 MB. Compress it.`);
+    if (coverEntry && coverEntry.size > MAX_COVER_INPUT_BYTES) {
+      next.push(`The cover "${manifest.cover}" is ${(coverEntry.size / 1024 / 1024).toFixed(1)} MB; the upload limit is 12 MB. Use a smaller image.`);
+    } else if (coverEntry && coverEntry.size > 2 * 1024 * 1024) {
+      next.push(`The cover "${manifest.cover}" is ${(coverEntry.size / 1024 / 1024).toFixed(1)} MB — it will be resized to 1280x720 JPEG automatically on upload.`);
     }
   }
 

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ApiClient, ApiError, type Game, type UpdateGameInput } from './client.js';
 import { prepareBuild, type PreparedBuild } from './build.js';
 import { inspectBuild } from './inspect.js';
+import { startPrompt } from './prompt.js';
 import {
   ManifestError,
   fetchCoverFromUrl,
@@ -15,7 +16,7 @@ import {
 } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.5.2';
+export const SERVER_VERSION = '0.6.0';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games. Publishing is free; every game passes an automated check and a human review.',
@@ -25,7 +26,7 @@ const INSTRUCTIONS = [
   '1. whoami — confirm the creator account behind the token.',
   '2. game_inspect_build — point it at the game folder OR the ready-made .zip. Nothing is uploaded: it reports the entry HTML, detected title/description/language, images with pixel sizes and cover candidates, external hosts, Game Center (window.AIGameStation) usage, aigame.json state, and a `next` list of what is still missing. Follow that list.',
   '3. Listing: name, description, tags, ageRating and aiDisclosure. AI Game Station is English-first: write the listing in English (translate the title if the game page is in another language); the game itself can stay in any language. aiDisclosure ("how the game uses AI") is mandatory — ask the user when you cannot tell; never invent it.',
-  '4. Images: a cover (16:9 PNG/JPEG/WebP, 1280x720 looks best, max 2 MB) is strongly recommended but optional. If the build has none: check the coverCandidates reported by game_inspect_build, ask the user whether they have a cover image, and if not offer to create one (a 1280x720 screenshot of the running game works well). Upload it with coverPath/coverUrl or game_upload_cover. Never block publishing on a cover — without one the platform draws a poster from the title.',
+  '4. Images: a cover (16:9 PNG/JPEG/WebP, 1280x720 or larger, up to 12 MB) is strongly recommended but optional. Any normal image works: the MCP centre-crops it to 16:9, resizes it to 1280x720 and re-encodes it as JPEG before upload, so never ask the user to compress or resize by hand. If the build has none: check the coverCandidates reported by game_inspect_build, ask the user whether they have a cover image, and if not offer to create one (a screenshot of the running game works well). Upload it with coverPath/coverUrl or game_upload_cover. Never block publishing on a cover — without one the platform draws a poster from the title. Screenshots (3-6 at 1280x720) can live inside the build for the listing.',
   '5. Publish:',
   '   - One call for a new game (recommended): game_publish { path, name, description, tags, ageRating, aiDisclosure, coverPath | coverUrl } — creates the game, uploads the build (folder or .zip) and cover, applies the listing and submits for review.',
   '   - Or step by step: game_create → game_upload_build { gameId, projectDir | zipPath, metadata, coverPath | coverUrl } → game_submit_review. game_set_metadata edits the listing later; game_upload_cover replaces the cover.',
@@ -255,6 +256,22 @@ export function createServer(options: ServerOptions): McpServer {
         return fail(error);
       }
     },
+  );
+
+  server.registerTool(
+    'game_start',
+    {
+      title: 'Starter brief for an AI assistant',
+      description:
+        'Returns a ready-to-paste brief for the AI that is building the game: MCP setup, build rules, Game Center, listing fields, image requirements (the MCP compresses covers automatically) and the exact publishing tool calls. Show it to the user verbatim (in a copyable block) so they can paste it into their own AI assistant — do not summarise it.',
+      annotations: { readOnlyHint: true },
+    },
+    async () =>
+      ok({
+        prompt: startPrompt(),
+        howToUse:
+          'Show this to the user as one copyable block. They paste it into the AI assistant that builds their game (Claude Code, Cursor, …), which then calls creator_register, game_inspect_build and game_publish. The same text is available without an MCP client with `npx -y @aigamestation/mcp prompt`.',
+      }),
   );
 
   server.registerTool(

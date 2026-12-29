@@ -224,12 +224,26 @@ describe('aigamestation MCP server', () => {
         'game_get_status',
         'game_list',
         'game_set_metadata',
+        'game_start',
         'game_submit_review',
         'game_upload_build',
         'game_upload_cover',
         'whoami',
       ].sort(),
     );
+  });
+
+  it('game_start returns a copy-paste brief for a developer\'s AI', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const result = await mcpClient.callTool({ name: 'game_start', arguments: {} });
+    expect(result.isError).toBeFalsy();
+    const body = JSON.parse(textOf(result)) as { prompt: string; howToUse: string };
+    expect(body.prompt).toContain('game_publish');
+    expect(body.prompt).toContain('game_inspect_build');
+    expect(body.prompt).toContain('window.AIGameStation.submitScore');
+    expect(body.prompt).toContain('1280x720');
+    expect(body.prompt).not.toContain('ags_');
+    expect(body.howToUse).toContain('npx -y @aigamestation/mcp prompt');
   });
 
   it('whoami returns the creator account', async () => {

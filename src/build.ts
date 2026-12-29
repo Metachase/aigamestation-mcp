@@ -2,9 +2,9 @@ import path from 'node:path';
 import { loadFolder, loadZip, repackZip, type BuildEntry, type LoadedSource } from './archive.js';
 import {
   MANIFEST_FILENAME,
-  MAX_COVER_BYTES,
+  MAX_COVER_INPUT_BYTES,
   ManifestError,
-  coverFormat,
+  coverFromBuffer,
   fetchCoverFromUrl,
   manifestOverrideSchema,
   manifestSchema,
@@ -55,17 +55,13 @@ function isInsideRoot(relative: string): boolean {
   return normalized !== '..' && !normalized.startsWith('../') && normalized !== '.';
 }
 
-function coverFromEntry(entry: BuildEntry, label: string): CoverFile {
-  if (entry.size > MAX_COVER_BYTES) {
+async function coverFromEntry(entry: BuildEntry, label: string): Promise<CoverFile> {
+  if (entry.size > MAX_COVER_INPUT_BYTES) {
     throw new ManifestError(
-      `Cover image is ${(entry.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+      `Cover image is ${(entry.size / 1024 / 1024).toFixed(1)} MB; the upload limit is ${MAX_COVER_INPUT_BYTES / 1024 / 1024} MB. Use a smaller image.`,
     );
   }
-  const buffer = Buffer.from(entry.data);
-  const format = coverFormat(buffer);
-  if (!format) throw new ManifestError(`Cover image must be a PNG, JPEG or WebP file: ${label}`);
-  const mimeType = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp';
-  return { buffer, filename: `cover.${format}`, mimeType, format };
+  return coverFromBuffer(Buffer.from(entry.data), label);
 }
 
 /**
@@ -180,7 +176,7 @@ export async function prepareBuild(input: PrepareInput): Promise<PreparedBuild> 
     cover = await fetchCoverFromUrl(input.coverUrl);
     coverFrom = 'url';
   } else if (manifest.cover) {
-    cover = coverFromEntry(byName.get(path.posix.normalize(manifest.cover.replace(/\\/g, '/')))!, manifest.cover);
+    cover = await coverFromEntry(byName.get(path.posix.normalize(manifest.cover.replace(/\\/g, '/')))!, manifest.cover);
     coverFrom = 'manifest';
   }
 

@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import yazl from 'yazl';
 import { z } from 'zod';
+import { optimiseCover } from './image.js';
 
 export const MANIFEST_FILENAME = 'aigame.json';
 
@@ -17,6 +18,8 @@ export const IGNORED_NAMES = new Set([
 
 export const MAX_BUILD_BYTES = 50 * 1024 * 1024;
 export const MAX_COVER_BYTES = 2 * 1024 * 1024;
+/** Raw images may be much larger than the stored cover: the MCP downscales and re-encodes them first. */
+export const MAX_COVER_INPUT_BYTES = 12 * 1024 * 1024;
 export const MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024;
 export const MAX_FILES = 2000;
 
@@ -256,27 +259,43 @@ export async function readCoverFile(filePath: string): Promise<CoverFile> {
   if (!stat || !stat.isFile()) {
     throw new ManifestError(`Image not found: ${filePath}`);
   }
-  if (stat.size > MAX_COVER_BYTES) {
+  if (stat.size > MAX_COVER_INPUT_BYTES) {
     throw new ManifestError(
-      `Cover image is ${(stat.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+      `Cover image is ${(stat.size / 1024 / 1024).toFixed(1)} MB; the upload limit is ${MAX_COVER_INPUT_BYTES / 1024 / 1024} MB. Use a smaller image.`,
     );
   }
   const buffer = await fs.readFile(absolute);
   return coverFromBuffer(buffer, filePath);
 }
 
-function coverFromBuffer(buffer: Buffer, label: string): CoverFile {
-  if (buffer.length > MAX_COVER_BYTES) {
+/**
+ * Sniffs, optimises (16:9 centre crop, at most 1280x720, JPEG) and validates a
+ * cover. Any normal screenshot can be handed over; what is uploaded is small.
+ */
+export async function coverFromBuffer(buffer: Buffer, label: string): Promise<CoverFile> {
+  if (buffer.length > MAX_COVER_INPUT_BYTES) {
     throw new ManifestError(
-      `Cover image is ${(buffer.length / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+      `Cover image is ${(buffer.length / 1024 / 1024).toFixed(1)} MB; the upload limit is ${MAX_COVER_INPUT_BYTES / 1024 / 1024} MB. Use a smaller image.`,
     );
   }
   const format = coverFormat(buffer);
   if (!format) {
     throw new ManifestError(`Cover image must be a PNG, JPEG or WebP file: ${label}`);
   }
-  const mimeType = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp';
-  return { buffer, filename: `cover.${format}`, mimeType, format };
+  const optimised = optimiseCover(buffer, format);
+  if (optimised.buffer.length > MAX_COVER_BYTES) {
+    throw new ManifestError(
+      `Cover image is ${(optimised.buffer.length / 1024 / 1024).toFixed(1)} MB even after compression; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Use a smaller image.`,
+    );
+  }
+  const mimeType = optimised.format === 'png' ? 'image/png' : optimised.format === 'jpg' ? 'image/jpeg' : 'image/webp';
+  return {
+    buffer: optimised.buffer,
+    filename: `cover.${optimised.format}`,
+    mimeType,
+    format: optimised.format,
+    ...(optimised.note ? { note: optimised.note } : {}),
+  };
 }
 
 /** Downloads a cover image from an https URL (max 2 MB; the type is sniffed from the bytes). */
@@ -301,9 +320,9 @@ export async function fetchCoverFromUrl(url: string): Promise<CoverFile> {
     throw new ManifestError(`Could not download the cover image (HTTP ${response.status}).`);
   }
   const declared = Number(response.headers.get('content-length') ?? '0');
-  if (declared > MAX_COVER_BYTES) {
+  if (declared > MAX_COVER_INPUT_BYTES) {
     throw new ManifestError(
-      `Cover image is ${(declared / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+      `Cover image is ${(declared / 1024 / 1024).toFixed(1)} MB; the upload limit is ${MAX_COVER_INPUT_BYTES / 1024 / 1024} MB. Use a smaller image.`,
     );
   }
   const buffer = Buffer.from(await response.arrayBuffer());

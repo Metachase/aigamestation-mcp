@@ -2,7 +2,9 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ManifestError, coverFormat, packProject, readCover, readManifest } from '../src/manifest.js';
+import { PNG } from 'pngjs';
+import jpeg from 'jpeg-js';
+import { ManifestError, MAX_COVER_INPUT_BYTES, coverFormat, packProject, readCover, readManifest } from '../src/manifest.js';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
@@ -132,6 +134,32 @@ describe('manifest', () => {
       expect(cover?.buffer.equals(PNG_BYTES)).toBe(true);
     });
 
+    it('resizes a large non-16:9 cover to a 1280x720 JPEG before upload', async () => {
+      // A 1920x1080 PNG with a 4:3-ish crop: stored as a 16:9 JPEG well under 2 MB.
+      const png = new PNG({ width: 1920, height: 1440 });
+      for (let y = 0; y < png.height; y++) {
+        for (let x = 0; x < png.width; x++) {
+          const i = (y * png.width + x) * 4;
+          png.data[i] = (x * 7 + y * 3) % 256;
+          png.data[i + 1] = (x * 3) % 256;
+          png.data[i + 2] = (y * 5) % 256;
+          png.data[i + 3] = 255;
+        }
+      }
+      const pngBytes = PNG.sync.write(png);
+      await fs.writeFile(path.join(dir, 'big.png'), pngBytes);
+      await writeManifest({ ...VALID, cover: 'big.png' });
+      const cover = await readCover(dir, await readManifest(dir));
+      expect(cover).toBeDefined();
+      expect(cover!.format).toBe('jpg');
+      expect(cover!.mimeType).toBe('image/jpeg');
+      expect(cover!.filename).toBe('cover.jpg');
+      expect(cover!.buffer.length).toBeLessThan(2 * 1024 * 1024);
+      expect(cover!.buffer.length).toBeLessThan(pngBytes.length);
+      const decoded = jpeg.decode(cover!.buffer);
+      expect([decoded.width, decoded.height]).toEqual([1280, 720]);
+    });
+
     it('sniffs PNG, JPEG and WebP and rejects anything else', () => {
       expect(coverFormat(PNG_BYTES)).toBe('png');
       expect(coverFormat(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe('jpg');
@@ -148,11 +176,11 @@ describe('manifest', () => {
       await writeManifest({ ...VALID, cover: 'art.svg' });
       await expect(readCover(dir, await readManifest(dir))).rejects.toThrow(/must be a PNG, JPEG or WebP/);
 
-      const big = Buffer.alloc(2 * 1024 * 1024 + 1);
+      const big = Buffer.alloc(MAX_COVER_INPUT_BYTES + 1);
       PNG_BYTES.copy(big);
       await fs.writeFile(path.join(dir, 'big.png'), big);
       await writeManifest({ ...VALID, cover: 'big.png' });
-      await expect(readCover(dir, await readManifest(dir))).rejects.toThrow(/limit is 2 MB/);
+      await expect(readCover(dir, await readManifest(dir))).rejects.toThrow(/upload limit is 12 MB/);
 
       const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-outside-'));
       try {
