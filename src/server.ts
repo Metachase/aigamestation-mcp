@@ -183,7 +183,7 @@ export function createServer(options: ServerOptions): McpServer {
           creator: result.creator,
           tokenSaved: Boolean(saveToken),
           token: saveToken ? undefined : result.token,
-          next: 'Account ready. Continue with game_create, game_set_metadata, game_upload_build and game_submit_review.',
+          next: 'Account ready. Next: game_inspect_build on your game folder or zip, then game_publish (one call: creates or updates the game, uploads build and cover, applies the listing and submits for review) — or step by step with game_create, game_set_metadata, game_upload_build, game_upload_cover and game_submit_review.',
           binding: 'To see your games in the app or on your Account page, link this creator to your player account: sign in with email at aigamestation.com/account (same email links automatically) or paste the creator token from ~/.config/aigamestation/credentials.json under Account → Creator.',
         });
       } catch (error) {
