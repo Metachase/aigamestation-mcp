@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { inspectBuild } from '../src/inspect.js';
 import { prepareBuild } from '../src/build.js';
 import { imageSize } from '../src/images.js';
+import { PNG } from 'pngjs';
 
 /** Minimal PNG: signature + IHDR chunk with the given width/height (enough for size sniffing). */
 function png(width: number, height: number): Uint8Array {
@@ -140,6 +141,44 @@ describe('inspectBuild + prepareBuild on a ready-made zip', () => {
     });
     expect(prepared.coverFrom).toBe('path');
     expect(prepared.cover?.format).toBe('png');
+  });
+
+  it('resizes oversized screenshots inside the build and updates the manifest', async () => {
+    const shot = new PNG({ width: 1600, height: 1000 });
+    for (let y = 0; y < shot.height; y++) {
+      for (let x = 0; x < shot.width; x++) {
+        const i = (y * shot.width + x) * 4;
+        shot.data[i] = (x * 11 + y * 3) % 256;
+        shot.data[i + 1] = (x * 5) % 256;
+        shot.data[i + 2] = (y * 9) % 256;
+        shot.data[i + 3] = 255;
+      }
+    }
+    const shotBytes = PNG.sync.write(shot);
+    const screenshotZip = path.join(dir, 'with-shot.zip');
+    await fs.writeFile(
+      screenshotZip,
+      zipSync({
+        'index.html': strToU8(HTML),
+        'assets/shot.png': new Uint8Array(shotBytes),
+        'aigame.json': strToU8(
+          JSON.stringify({
+            name: 'Shovel Crew',
+            description: 'Elastic mining game with one oversized screenshot.',
+            entry: 'index.html',
+            aiDisclosure: 'Made with AI.',
+            screenshots: ['assets/shot.png'],
+          }),
+        ),
+      }),
+    );
+    const prepared = await prepareBuild({ zipPath: screenshotZip });
+    expect(prepared.manifest.screenshots).toEqual(['assets/shot.jpg']);
+    expect(prepared.notes.join('\n')).toMatch(/Screenshots were resized/);
+    const inside = unzipSync(new Uint8Array(prepared.zip));
+    expect(inside['assets/shot.jpg']).toBeDefined();
+    expect(inside['assets/shot.png']).toBeUndefined();
+    expect(prepared.zip.length).toBeLessThan(shotBytes.length);
   });
 
   it('rejects an entry that is missing from the archive', async () => {

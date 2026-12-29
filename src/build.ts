@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { loadFolder, loadZip, repackZip, type BuildEntry, type LoadedSource } from './archive.js';
+import { optimiseScreenshot } from './image.js';
 import {
   MANIFEST_FILENAME,
   MAX_COVER_INPUT_BYTES,
@@ -178,6 +179,38 @@ export async function prepareBuild(input: PrepareInput): Promise<PreparedBuild> 
   } else if (manifest.cover) {
     cover = await coverFromEntry(byName.get(path.posix.normalize(manifest.cover.replace(/\\/g, '/')))!, manifest.cover);
     coverFrom = 'manifest';
+  }
+
+  // Declared screenshots ride inside the build. Shrink oversized ones so the
+  // zip (and the play page) stay light; a re-encoded image is renamed to .jpg
+  // and the manifest follows.
+  const screenshots = [...manifest.screenshots];
+  let screenshotsSaved = 0;
+  for (let i = 0; i < screenshots.length; i++) {
+    const name = screenshots[i];
+    const entry = byName.get(path.posix.normalize(name.replace(/\\/g, '/')));
+    if (!entry) continue;
+    const optimised = optimiseScreenshot(Buffer.from(entry.data));
+    if (!optimised) continue;
+    const oldSize = entry.size;
+    const ext = path.posix.extname(name);
+    const target = `${name.slice(0, name.length - ext.length)}.${optimised.format}`;
+    if (target !== name) {
+      if (byName.has(target)) continue;
+      byName.delete(name);
+      entry.name = target;
+      byName.set(target, entry);
+    }
+    entry.data = optimised.buffer;
+    entry.size = optimised.buffer.length;
+    screenshots[i] = target;
+    screenshotsSaved += Math.max(0, oldSize - optimised.buffer.length);
+  }
+  if (screenshotsSaved > 0) {
+    manifest.screenshots = screenshots;
+    notes.push(
+      `Screenshots were resized to at most 1280px wide as JPEG, making the zip ${(screenshotsSaved / 1024 / 1024).toFixed(1)} MB smaller.`,
+    );
   }
 
   const zip = await repackZip(source.entries, {
