@@ -6,7 +6,7 @@ import { z } from 'zod';
 export const MANIFEST_FILENAME = 'aigame.json';
 
 /** Directories and files that never belong in a published build. */
-const IGNORED_NAMES = new Set([
+export const IGNORED_NAMES = new Set([
   '.git',
   'node_modules',
   '.DS_Store',
@@ -20,12 +20,13 @@ export const MAX_COVER_BYTES = 2 * 1024 * 1024;
 export const MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024;
 export const MAX_FILES = 2000;
 
-export const manifestSchema = z.object({
+/** Field shapes shared by the manifest and by metadata overrides passed to the tools. */
+const fieldShapes = {
   name: z.string().min(1).max(60),
   description: z.string().min(10).max(280),
-  entry: z.string().min(1).default('index.html'),
-  tags: z.array(z.string().min(1).max(24)).max(8).default([]),
-  ageRating: z.enum(['all', '13+', '16+', '18+']).default('13+'),
+  entry: z.string().min(1),
+  tags: z.array(z.string().min(1).max(24)).max(8),
+  ageRating: z.enum(['all', '13+', '16+', '18+']),
   /** How the game uses AI — shown on the game page. */
   aiDisclosure: z.string().min(3).max(280),
   /**
@@ -34,16 +35,32 @@ export const manifestSchema = z.object({
    * platform draws a poster from the game name. When set, game_upload_build
    * uploads it along with the build.
    */
-  cover: z.string().min(1).optional(),
-  screenshots: z.array(z.string().min(1)).max(6).default([]),
-  previewVideo: z.string().min(1).optional(),
+  cover: z.string().min(1),
+  screenshots: z.array(z.string().min(1)).max(6),
+  previewVideo: z.string().min(1),
   /** Origins the game may call at runtime (e.g. its own API). */
-  externalDomains: z.array(z.string().min(1)).max(10).default([]),
-  repositoryUrl: z.string().url().optional(),
+  externalDomains: z.array(z.string().min(1)).max(10),
+  repositoryUrl: z.string().url(),
   /**
    * AGS Points unlock: price (0-500 P, 0 = free) and free trial length in
    * seconds (30, 60 or 120). Players get the trial before the unlock dialog.
    */
+  unlock: z.object({
+    price: z.number().int().min(0).max(500),
+    freeSeconds: z.union([z.literal(30), z.literal(60), z.literal(120)]),
+  }),
+};
+
+export const manifestSchema = z.object({
+  ...fieldShapes,
+  entry: fieldShapes.entry.default('index.html'),
+  tags: fieldShapes.tags.default([]),
+  ageRating: fieldShapes.ageRating.default('13+'),
+  screenshots: fieldShapes.screenshots.default([]),
+  externalDomains: fieldShapes.externalDomains.default([]),
+  cover: fieldShapes.cover.optional(),
+  previewVideo: fieldShapes.previewVideo.optional(),
+  repositoryUrl: fieldShapes.repositoryUrl.optional(),
   unlock: z
     .object({
       price: z.number().int().min(0).max(500).default(0),
@@ -51,6 +68,18 @@ export const manifestSchema = z.object({
     })
     .optional(),
 });
+
+/**
+ * Metadata an agent passes to game_upload_build / game_publish when the zip
+ * has no aigame.json, or to override individual fields. Only the fields that
+ * are present are used.
+ */
+export const manifestOverrideSchema = z.object({
+  ...fieldShapes,
+  unlock: fieldShapes.unlock.partial().optional(),
+}).partial();
+
+export type ManifestOverride = z.infer<typeof manifestOverrideSchema>;
 
 export type Manifest = z.infer<typeof manifestSchema>;
 
@@ -218,6 +247,70 @@ export function coverFormat(buffer: Uint8Array): CoverFormat | undefined {
 }
 
 /**
+ * Reads and validates a cover image from an absolute path: a real PNG, JPEG or
+ * WebP file, at most 2 MB.
+ */
+export async function readCoverFile(filePath: string): Promise<CoverFile> {
+  const absolute = path.resolve(filePath);
+  const stat = await fs.stat(absolute).catch(() => null);
+  if (!stat || !stat.isFile()) {
+    throw new ManifestError(`Image not found: ${filePath}`);
+  }
+  if (stat.size > MAX_COVER_BYTES) {
+    throw new ManifestError(
+      `Cover image is ${(stat.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+    );
+  }
+  const buffer = await fs.readFile(absolute);
+  return coverFromBuffer(buffer, filePath);
+}
+
+function coverFromBuffer(buffer: Buffer, label: string): CoverFile {
+  if (buffer.length > MAX_COVER_BYTES) {
+    throw new ManifestError(
+      `Cover image is ${(buffer.length / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+    );
+  }
+  const format = coverFormat(buffer);
+  if (!format) {
+    throw new ManifestError(`Cover image must be a PNG, JPEG or WebP file: ${label}`);
+  }
+  const mimeType = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp';
+  return { buffer, filename: `cover.${format}`, mimeType, format };
+}
+
+/** Downloads a cover image from an https URL (max 2 MB; the type is sniffed from the bytes). */
+export async function fetchCoverFromUrl(url: string): Promise<CoverFile> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new ManifestError(`Invalid cover image URL: ${url}`);
+  }
+  const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
+    throw new ManifestError('Cover image URL must start with https://');
+  }
+  let response: Response;
+  try {
+    response = await fetch(parsed, { signal: AbortSignal.timeout(20_000), redirect: 'follow' });
+  } catch (error) {
+    throw new ManifestError(`Could not download the cover image: ${(error as Error).message}`);
+  }
+  if (!response.ok) {
+    throw new ManifestError(`Could not download the cover image (HTTP ${response.status}).`);
+  }
+  const declared = Number(response.headers.get('content-length') ?? '0');
+  if (declared > MAX_COVER_BYTES) {
+    throw new ManifestError(
+      `Cover image is ${(declared / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
+    );
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return coverFromBuffer(buffer, url);
+}
+
+/**
  * Reads the cover image named by the manifest's `cover` field, checking that
  * it stays inside the project, is a real PNG/JPEG/WebP and fits the 2 MB limit.
  */
@@ -237,18 +330,7 @@ export async function readCover(projectDir: string, manifest: Manifest): Promise
   if (!stat || !stat.isFile()) {
     throw new ManifestError(`Cover image not found: ${manifest.cover}`);
   }
-  if (stat.size > MAX_COVER_BYTES) {
-    throw new ManifestError(
-      `Cover image is ${(stat.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_COVER_BYTES / 1024 / 1024} MB. Compress it or use a smaller image.`,
-    );
-  }
-  const buffer = await fs.readFile(real);
-  const format = coverFormat(buffer);
-  if (!format) {
-    throw new ManifestError(`Cover image must be a PNG, JPEG or WebP file: ${manifest.cover}`);
-  }
-  const mimeType = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp';
-  return { buffer, filename: `cover.${format}`, mimeType, format };
+  return readCoverFile(real);
 }
 
 /** Exposed for tests: build a zip from an explicit file list (unused in production). */

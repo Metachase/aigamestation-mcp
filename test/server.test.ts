@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ApiClient } from '../src/client.js';
@@ -209,6 +210,8 @@ describe('aigamestation MCP server', () => {
         'creator_register',
         'game_create',
         'game_get_analytics',
+        'game_inspect_build',
+        'game_publish',
         'game_get_leaderboard',
         'game_get_status',
         'game_list',
@@ -418,6 +421,69 @@ describe('aigamestation MCP server', () => {
     expect(game).toMatchObject({ unlockPrice: 120, freeSeconds: 30 });
     const bad = await mcpClient.callTool({ name: 'game_set_metadata', arguments: { gameId: 'g_1', unlockPrice: 900 } });
     expect(bad.isError).toBe(true);
+  });
+
+  it('publishes a ready-made zip in one call: game_inspect_build then game_publish', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-zip-'));
+    try {
+      const zipPath = path.join(dir, 'ready.zip');
+      await fs.writeFile(zipPath, zipSync({ 'index.html': strToU8('<!doctype html><title>Ready</title>'), 'assets/app.js': strToU8('console.log(1)') }));
+      const png = Buffer.alloc(33);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      png.writeUInt32BE(1280, 16);
+      png.writeUInt32BE(720, 20);
+      const coverPath = path.join(dir, 'cover.png');
+      await fs.writeFile(coverPath, png);
+
+      const inspected = await mcpClient.callTool({ name: 'game_inspect_build', arguments: { path: zipPath } });
+      expect(inspected.isError).toBeFalsy();
+      expect(JSON.parse(textOf(inspected))).toMatchObject({ kind: 'zip', entry: { path: 'index.html', found: true }, manifest: { found: false } });
+
+      const published = await mcpClient.callTool({
+        name: 'game_publish',
+        arguments: {
+          path: zipPath,
+          name: 'Ready Game',
+          description: 'A ready-made zip published in one call by an agent.',
+          aiDisclosure: 'Code and art were created with AI tools.',
+          tags: ['arcade'],
+          ageRating: 'all',
+          coverPath,
+        },
+      });
+      expect(published.isError).toBeFalsy();
+      const body = JSON.parse(textOf(published));
+      expect(body).toMatchObject({ gameId: 'g_1', slug: 'my-game', submittedVersion: '0.1.0', review: { status: 'queued' } });
+      expect(body.cover).toMatchObject({ ok: true, cover: 'png' });
+      expect(body.coverSource).toBe('path');
+      expect(body.metadataApplied).toEqual(expect.arrayContaining(['name', 'description', 'aiDisclosure', 'tags', 'ageRating']));
+      expect(body.next.join('\n')).toMatch(/game_get_status/);
+
+      // The zip was re-packed with aigame.json and the listing was applied before submitting.
+      const buildUpload = api.requests.find((r) => r.method === 'POST' && r.url === '/v1/games/g_1/builds' && r.body.includes('aigame.json'));
+      expect(buildUpload).toBeTruthy();
+      const submit = api.requests.find((r) => r.method === 'POST' && r.url === '/v1/games/g_1/submit-review');
+      expect(submit).toBeTruthy();
+      const patch = api.requests.find((r) => r.method === 'PATCH' && r.url === '/v1/games/g_1' && r.body.toString().includes('Ready Game'));
+      expect(patch).toBeTruthy();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('explains how to upload a zip that has no aigame.json', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-zip-bare-'));
+    try {
+      const zipPath = path.join(dir, 'bare.zip');
+      await fs.writeFile(zipPath, zipSync({ 'index.html': strToU8('<!doctype html><title>Bare</title>') }));
+      const result = await mcpClient.callTool({ name: 'game_upload_build', arguments: { gameId: 'g_1', zipPath } });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/game_inspect_build/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('applies the unlock block from aigame.json when uploading a build', async () => {
