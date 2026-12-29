@@ -15,7 +15,7 @@ import {
 } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.5.1';
+export const SERVER_VERSION = '0.5.2';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games. Publishing is free; every game passes an automated check and a human review.',
@@ -107,6 +107,31 @@ export function createServer(options: ServerOptions): McpServer {
       patch.freeSeconds = manifest.unlock.freeSeconds;
     }
     return patch;
+  }
+
+  /**
+   * The listing fields a game already has, as manifest defaults for an update:
+   * a zip without aigame.json (or with only some fields) can be uploaded to an
+   * existing game without repeating the listing in `metadata`.
+   */
+  function manifestDefaultsFrom(game: Game): ManifestOverride {
+    // Only a published game has an approved listing to fall back on; a draft
+    // still needs its listing in aigame.json or metadata.
+    if (game.status !== 'live' && game.status !== 'suspended') return {};
+    const defaults: ManifestOverride = { name: game.name };
+    if (game.description) defaults.description = game.description;
+    if (game.tags?.length) defaults.tags = game.tags;
+    if (game.ageRating === 'all' || game.ageRating === '13+' || game.ageRating === '16+' || game.ageRating === '18+') {
+      defaults.ageRating = game.ageRating;
+    }
+    if (game.aiDisclosure) defaults.aiDisclosure = game.aiDisclosure;
+    if (game.unlockPrice !== undefined || game.freeSeconds !== undefined) {
+      defaults.unlock = {
+        ...(game.unlockPrice !== undefined ? { price: game.unlockPrice } : {}),
+        ...(game.freeSeconds === 30 || game.freeSeconds === 60 || game.freeSeconds === 120 ? { freeSeconds: game.freeSeconds } : {}),
+      };
+    }
+    return defaults;
   }
 
   /** Uploads a prepared build + cover and syncs the listing metadata (non-live games only). */
@@ -376,10 +401,13 @@ export function createServer(options: ServerOptions): McpServer {
     },
     async (args) => {
       try {
+        // An update may omit metadata the game already has (e.g. a zip without aigame.json).
+        const existing = await client.getGame(args.gameId);
         const prepared = await prepareBuild({
           ...(args.projectDir ? { projectDir: args.projectDir } : {}),
           ...(args.zipPath ? { zipPath: args.zipPath } : {}),
           ...(args.metadata ? { metadata: args.metadata } : {}),
+          defaults: manifestDefaultsFrom(existing),
           ...(args.coverPath ? { coverPath: args.coverPath } : {}),
           ...(args.coverUrl ? { coverUrl: args.coverUrl } : {}),
         });
@@ -450,9 +478,13 @@ export function createServer(options: ServerOptions): McpServer {
         const absolute = path.resolve(args.path);
         const stat = await fs.stat(absolute).catch(() => null);
         if (!stat) throw new ManifestError(`Path does not exist: ${args.path}`);
+        // Publishing an update: the game's existing listing fills any field the
+        // zip and metadata leave out, so `gameId` + `path` is enough.
+        const existing = args.gameId ? await client.getGame(args.gameId) : undefined;
         const prepared = await prepareBuild({
           ...(stat.isDirectory() ? { projectDir: absolute } : { zipPath: absolute }),
           metadata,
+          ...(existing ? { defaults: manifestDefaultsFrom(existing) } : {}),
           ...(args.coverPath ? { coverPath: args.coverPath } : {}),
           ...(args.coverUrl ? { coverUrl: args.coverUrl } : {}),
         });

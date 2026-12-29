@@ -21,6 +21,12 @@ export interface PrepareInput {
   zipPath?: string;
   /** Listing/metadata fields; override aigame.json when present, or replace it when absent. */
   metadata?: ManifestOverride;
+  /**
+   * Fallback listing fields used only where neither aigame.json nor metadata
+   * provides a value — the existing game's listing when publishing an update,
+   * so a zip without aigame.json needs no metadata repeated.
+   */
+  defaults?: ManifestOverride;
   /** Cover image on disk (PNG/JPEG/WebP, max 2 MB) — may live outside the build. */
   coverPath?: string;
   /** Cover image URL (https, max 2 MB) to download and upload with the build. */
@@ -105,22 +111,36 @@ export async function prepareBuild(input: PrepareInput): Promise<PreparedBuild> 
     }
   }
 
-  if (!rawManifest && Object.keys(override).length === 0) {
+  let defaults: ManifestOverride = {};
+  if (input.defaults) {
+    const parsedDefaults = manifestOverrideSchema.safeParse(input.defaults);
+    if (parsedDefaults.success) defaults = parsedDefaults.data;
+  }
+
+  if (!rawManifest && Object.keys(override).length === 0 && Object.keys(defaults).length === 0) {
     throw new ManifestError(
       `The build has no ${MANIFEST_FILENAME} and no metadata was passed. Call game_inspect_build on "${target}" to see what was detected, then pass metadata (name, description, aiDisclosure, ...) to game_upload_build, or create the zip with aigame.json inside.`,
     );
   }
 
-  const merged: Record<string, unknown> = { ...(rawManifest ?? {}) };
-  for (const [key, value] of Object.entries(override)) {
-    if (value === undefined) continue;
-    if (key === 'unlock') {
-      const base = (merged.unlock && typeof merged.unlock === 'object' ? merged.unlock : {}) as Record<string, unknown>;
-      merged.unlock = { ...base, ...(value as Record<string, unknown>) };
-    } else {
-      merged[key] = value;
+  // Precedence: defaults (existing game) < aigame.json in the build < metadata.
+  const merged: Record<string, unknown> = {};
+  const apply = (source: ManifestOverride | Record<string, unknown>, onlyMissing: boolean) => {
+    for (const [key, value] of Object.entries(source)) {
+      if (value === undefined) continue;
+      if (key === 'unlock') {
+        const base = (merged.unlock && typeof merged.unlock === 'object' ? merged.unlock : {}) as Record<string, unknown>;
+        merged.unlock = { ...base, ...(value as Record<string, unknown>) };
+      } else if (onlyMissing && merged[key] !== undefined) {
+        continue;
+      } else {
+        merged[key] = value;
+      }
     }
-  }
+  };
+  apply(defaults, true);
+  apply(rawManifest ?? {}, false);
+  apply(override, false);
   const parsed = manifestSchema.safeParse(merged);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ');

@@ -525,6 +525,45 @@ describe('aigamestation MCP server', () => {
     }
   });
 
+  it('updates a live game with a bare zip: the existing listing fills the missing aigame.json fields', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    api.games.g_live = {
+      id: 'g_live',
+      slug: 'live-game',
+      name: 'Live Game',
+      description: 'A game that is already live and gets a new build.',
+      status: 'live',
+      tags: ['arcade'],
+      ageRating: 'all',
+      aiDisclosure: 'No runtime AI.',
+      version: '0.1.0',
+      unlockPrice: 0,
+      freeSeconds: 60,
+    };
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-update-'));
+    try {
+      const zipPath = path.join(dir, 'update.zip');
+      await fs.writeFile(zipPath, zipSync({ 'index.html': strToU8('<!doctype html><title>Update</title>') }));
+
+      // No metadata, no aigame.json: allowed because the game already has a listing.
+      const uploaded = await mcpClient.callTool({ name: 'game_upload_build', arguments: { gameId: 'g_live', zipPath } });
+      expect(uploaded.isError).toBeFalsy();
+      const uploadBody = JSON.parse(textOf(uploaded));
+      expect(uploadBody.manifest).toMatchObject({ name: 'Live Game', aiDisclosure: 'No runtime AI.' });
+      expect(uploadBody.next.join('\n')).toMatch(/live on v0\.1\.0/);
+      // The live listing is not patched by an update.
+      expect(api.requests.some((r) => r.method === 'PATCH' && r.url === '/v1/games/g_live')).toBe(false);
+
+      // game_publish with just path + gameId does the same and submits the update.
+      api.games.g_live.status = 'live'; // the mock marks submitted games in_review; a live update stays live
+      const published = await mcpClient.callTool({ name: 'game_publish', arguments: { path: zipPath, gameId: 'g_live' } });
+      expect(published.isError).toBeFalsy();
+      expect(JSON.parse(textOf(published))).toMatchObject({ gameId: 'g_live', liveVersion: '0.1.0' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('applies the unlock block from aigame.json when uploading a build', async () => {
     const { mcpClient } = await makeClient(apiUrl);
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-unlock-'));
