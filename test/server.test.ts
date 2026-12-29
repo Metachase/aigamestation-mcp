@@ -22,6 +22,7 @@ const TOKEN = 'test_token';
 function startMockApi() {
   const requests: RecordedRequest[] = [];
   const games: Record<string, Record<string, unknown>> = {};
+  let failBuildUploads = 0;
 
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -94,6 +95,10 @@ function startMockApi() {
         if (!contentType.includes('multipart/form-data')) {
           return send(400, { error: { code: 'bad_request', message: 'multipart required' } });
         }
+        if (failBuildUploads > 0) {
+          failBuildUploads -= 1;
+          return send(500, { error: { code: 'internal_error', message: 'Internal server error' } });
+        }
         if (!body.includes('build.zip') || !body.includes('PK')) {
           return send(400, { error: { code: 'bad_request', message: 'zip attachment missing' } });
         }
@@ -144,6 +149,9 @@ function startMockApi() {
     server,
     requests,
     games,
+    failNextBuildUploads(count = 1) {
+      failBuildUploads = count;
+    },
     async start(): Promise<string> {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const { port } = server.address() as AddressInfo;
@@ -467,6 +475,37 @@ describe('aigamestation MCP server', () => {
       expect(submit).toBeTruthy();
       const patch = api.requests.find((r) => r.method === 'PATCH' && r.url === '/v1/games/g_1' && r.body.toString().includes('Ready Game'));
       expect(patch).toBeTruthy();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('names the created draft gameId when game_publish stops mid-way, so a retry resumes it instead of creating a duplicate', async () => {
+    const { mcpClient } = await makeClient(apiUrl);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aigame-resume-'));
+    try {
+      const zipPath = path.join(dir, 'game.zip');
+      await fs.writeFile(zipPath, zipSync({ 'index.html': strToU8('<!doctype html><title>Resume</title>') }));
+      const args = {
+        path: zipPath,
+        name: 'Resume Game',
+        description: 'A zip whose first upload fails and is retried with the same draft.',
+        aiDisclosure: 'Code was created with AI tools.',
+      };
+      api.failNextBuildUploads(1);
+      const failed = await mcpClient.callTool({ name: 'game_publish', arguments: args });
+      expect(failed.isError).toBe(true);
+      const message = textOf(failed);
+      expect(message).toContain('gameId: g_1');
+      expect(message).toContain('game_publish again with gameId "g_1"');
+      expect(message).toMatch(/500/);
+
+      const retried = await mcpClient.callTool({ name: 'game_publish', arguments: { ...args, gameId: 'g_1' } });
+      expect(retried.isError).toBeFalsy();
+      const body = JSON.parse(textOf(retried));
+      expect(body).toMatchObject({ gameId: 'g_1', submittedVersion: '0.1.0', review: { status: 'queued' } });
+      const creates = api.requests.filter((r) => r.method === 'POST' && r.url === '/v1/games' && r.body.toString().includes('Resume Game'));
+      expect(creates).toHaveLength(1);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

@@ -15,7 +15,7 @@ import {
 } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.5.0';
+export const SERVER_VERSION = '0.5.1';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games. Publishing is free; every game passes an automated check and a human review.',
@@ -459,18 +459,39 @@ export function createServer(options: ServerOptions): McpServer {
 
         let gameId = args.gameId;
         let slug: string | undefined;
+        let created = false;
         if (!gameId) {
-          const created = await client.createGame({
+          const createdGame = await client.createGame({
             name: args.name ?? prepared.manifest.name,
             description: args.description ?? prepared.manifest.description,
           });
-          gameId = created.id;
-          slug = created.slug;
+          gameId = createdGame.id;
+          slug = createdGame.slug;
+          created = true;
         }
-        const result = await uploadAndApply(gameId, prepared);
+        let result: Awaited<ReturnType<typeof uploadAndApply>>;
+        try {
+          result = await uploadAndApply(gameId, prepared);
+        } catch (error) {
+          if (!created) throw error;
+          // The draft exists now: say so, so the agent resumes this game with
+          // gameId instead of creating a duplicate on the next attempt.
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new ManifestError(
+            `The game draft was created (gameId: ${gameId}, slug: ${slug}) but the upload did not finish: ${reason}. Fix the cause, then call game_publish again with gameId "${gameId}" to continue this game — do not create a new one.`,
+          );
+        }
         slug = slug ?? result.game.slug;
         const version = result.upload.version;
-        const review = await client.submitReview(gameId);
+        let review: Awaited<ReturnType<typeof client.submitReview>>;
+        try {
+          review = await client.submitReview(gameId);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new ManifestError(
+            `Build v${version} was uploaded to gameId ${gameId} (slug ${slug}), but submit-review failed: ${reason}. Call game_submit_review with gameId "${gameId}" to retry.`,
+          );
+        }
         return ok({
           gameId,
           slug,
