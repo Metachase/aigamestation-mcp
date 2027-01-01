@@ -414,6 +414,9 @@ describe('aigamestation MCP server', () => {
     expect(saved).toEqual(['ags_registered_token']);
     // The token is never echoed back when it was saved locally.
     expect(textOf(res)).not.toContain('ags_registered_token');
+    // The host MCP client from the handshake is passed along as a source clue.
+    const registerReq = api.requests.find((r) => r.method === 'POST' && r.url === '/v1/creators');
+    expect(JSON.parse(registerReq!.body.toString('utf8'))).toMatchObject({ agent: 'aigamestation-mcp', client: 'test-client/0.0.0' });
   });
 
   it('links an existing token after verifying it, and rejects a bad one', async () => {

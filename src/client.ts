@@ -98,6 +98,8 @@ export interface RegisterCreatorInput {
   displayName: string;
   email?: string;
   agent?: string;
+  /** Host MCP client name/version (e.g. "claude-code/2.1.0"), for source clues only. */
+  client?: string;
 }
 
 export interface RegisterCreatorResult {

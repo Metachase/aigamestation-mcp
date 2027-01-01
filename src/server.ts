@@ -16,7 +16,7 @@ import {
 } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.6.0';
+export const SERVER_VERSION = '0.6.1';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games. Publishing is free; every game passes an automated check and a human review.',
@@ -199,10 +199,14 @@ export function createServer(options: ServerOptions): McpServer {
     },
     async (args) => {
       try {
+        // Host client (Claude Code, Cursor, Codex…) as reported in the MCP handshake; optional clue only.
+        const host = server.server.getClientVersion();
+        const hostClient = host?.name ? `${host.name}${host.version ? `/${host.version}` : ''}`.slice(0, 80) : undefined;
         const result = await client.register({
           displayName: args.displayName,
           ...(args.email ? { email: args.email } : {}),
           agent: 'aigamestation-mcp',
+          ...(hostClient ? { client: hostClient } : {}),
         });
         if (saveToken) await saveToken(result.token);
         return ok({
