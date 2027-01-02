@@ -16,7 +16,7 @@ import {
 } from './manifest.js';
 
 export const SERVER_NAME = 'aigamestation';
-export const SERVER_VERSION = '0.6.1';
+export const SERVER_VERSION = '0.6.2';
 
 const INSTRUCTIONS = [
   'AI Game Station is a curated platform where players discover, play and rate AI-made browser games. Publishing is free; every game passes an automated check and a human review.',
@@ -208,6 +208,7 @@ export function createServer(options: ServerOptions): McpServer {
           agent: 'aigamestation-mcp',
           ...(hostClient ? { client: hostClient } : {}),
         });
+        client.setToken(result.token);
         if (saveToken) await saveToken(result.token);
         return ok({
           creator: result.creator,
@@ -237,6 +238,7 @@ export function createServer(options: ServerOptions): McpServer {
         const token = args.token.trim();
         const check = new ApiClient({ baseUrl: client.baseUrl, token });
         const me = await check.whoami();
+        client.setToken(token);
         if (saveToken) await saveToken(token);
         return ok({ linked: true, creator: me, tokenSaved: Boolean(saveToken) });
       } catch (error) {

@@ -44,7 +44,7 @@ function startMockApi() {
         return send(201, { creator: { id: 'u_new', handle: 'new', displayName: payload.displayName, ...(payload.email ? { email: payload.email } : {}) }, token: 'ags_registered_token' });
       }
 
-      if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      if (req.headers.authorization !== `Bearer ${TOKEN}` && req.headers.authorization !== 'Bearer ags_registered_token') {
         return send(401, { error: { code: 'unauthorized', message: 'Invalid token' } });
       }
 
@@ -414,6 +414,9 @@ describe('aigamestation MCP server', () => {
     expect(saved).toEqual(['ags_registered_token']);
     // The token is never echoed back when it was saved locally.
     expect(textOf(res)).not.toContain('ags_registered_token');
+    // The new token works right away in the same session, without restarting the server.
+    const listed = await mcpClient.callTool({ name: 'game_list', arguments: {} });
+    expect(listed.isError).toBeFalsy();
     // The host MCP client from the handshake is passed along as a source clue.
     const registerReq = api.requests.find((r) => r.method === 'POST' && r.url === '/v1/creators');
     expect(JSON.parse(registerReq!.body.toString('utf8'))).toMatchObject({ agent: 'aigamestation-mcp', client: 'test-client/0.0.0' });

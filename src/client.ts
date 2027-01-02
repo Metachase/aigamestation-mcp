@@ -122,7 +122,8 @@ export interface UploadCoverResult {
 
 export class ApiClient {
   readonly baseUrl: string;
-  readonly token: string;
+  /** Bearer token for creator endpoints; set by creator_register / creator_link in-session. */
+  token: string;
   private readonly fetchImpl: FetchLike;
 
   constructor(options: ApiClientOptions) {
@@ -144,6 +145,11 @@ export class ApiClient {
     this.baseUrl = baseUrl;
     this.token = options.token;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+
+  /** Use a new token for every following call in this session. */
+  setToken(token: string): void {
+    this.token = token;
   }
 
   private async request<T>(
